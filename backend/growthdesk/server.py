@@ -89,6 +89,61 @@ class Service:
                 "positions": {symbol: asdict(position) for symbol, position in account.positions.items()},
                 "cash": account.cash, "halted": account.halted}
 
+    def _alpaca_iex_histories(self, symbols: list[str]):
+        adapter = AlpacaAdapter(paper=True, audit=self.audit)
+        histories = {symbol: adapter.historical_iex_bars(symbol) for symbol in symbols}
+        for symbol, bars in histories.items():
+            self.market.put(symbol, bars, "Alpaca IEX daily, all adjustments (single exchange)")
+        return histories
+
+    def _market_histories(self, symbols: list[str], *, refresh: bool = False,
+                          require_current: bool = False):
+        if require_current:
+            now = datetime.now(ZoneInfo("America/New_York"))
+            completed_today = (now.hour * 60 + now.minute) >= 16 * 60 + 15
+            expected = now.date() if completed_today else now.date() - timedelta(days=1)
+            while expected.weekday() > 4:
+                expected -= timedelta(days=1)
+            for symbol in symbols:
+                bars = self.market.get(symbol)
+                source = self.market.source(symbol)
+                cached_incomplete = False
+                if source and bars:
+                    fetched = datetime.fromisoformat(source[1]).astimezone(ZoneInfo("America/New_York"))
+                    cached_incomplete = (fetched.date().isoformat() == bars[-1].date and
+                                         fetched.hour * 60 + fetched.minute < 16 * 60 + 15 and
+                                         bars[-1].date <= expected.isoformat())
+                if not bars or bars[-1].date < expected.isoformat() or cached_incomplete:
+                    refresh = True
+                    break
+        sources = [self.market.source(symbol) for symbol in symbols]
+        if (len({source[0] for source in sources if source}) > 1 and
+            any(source and source[0].startswith("Alpaca IEX") for source in sources)):
+            histories = self._alpaca_iex_histories(symbols)
+        elif refresh and all(source and source[0].startswith("Alpaca IEX") for source in sources):
+            histories = self._alpaca_iex_histories(symbols)
+        else:
+            try:
+                histories = load_universe(self.market, symbols, refresh=refresh)
+            except ValueError as error:
+                if not str(error).startswith("Yahoo"):
+                    raise
+                self.settings.log("market_fallback", "Yahoo daily history unavailable; trying free Alpaca IEX",
+                                  {"symbols": symbols})
+                try:
+                    histories = self._alpaca_iex_histories(symbols)
+                except BrokerError as broker_error:
+                    raise ValueError(
+                        f"{error}. Alpaca fallback also failed: {broker_error}. "
+                        "Check the paper key ID, secret, and connection in Brokers, then retry.") from None
+        if len({self.market.source(symbol)[0] for symbol in symbols}) > 1:
+            histories = self._alpaca_iex_histories(symbols)
+        if require_current and not completed_today:
+            today = now.date().isoformat()
+            histories = {symbol: [bar for bar in bars if bar.date < today]
+                         for symbol, bars in histories.items()}
+        return histories
+
     def refresh_research(self):
         with self.lock:
             load_universe(self.market, ["SPY", "QQQ", "AAPL", "MSFT", "JPM", "JNJ", "PG"], refresh=True)
@@ -109,8 +164,11 @@ class Service:
             old = self.paper.load("historical-dual")
             if old and not confirm_reset:
                 raise ValueError("This replaces the historical paper account. Confirm a reset in the app.")
-            histories = load_universe(self.market, ["SPY", "QQQ"])
+            histories = self._market_histories(["SPY", "QQQ"])
             account, report, events = run_historical_paper(histories)
+            report["data_provider"] = self.market.source("SPY")[0]
+            if report["data_provider"].startswith("Alpaca IEX"):
+                report["model"] += " IEX is one exchange, so its prices and volume may differ from the full US market."
             if old:
                 events.insert(0, ("reset", report["start"], {"prior_epoch": old[0],
                                                            "prior_ending_cash": old[1].cash}))
@@ -121,7 +179,7 @@ class Service:
             return report
 
     def manual_fidelity_signal(self):
-        histories = load_universe(self.market, ["SPY", "QQQ"])
+        histories = self._market_histories(["SPY", "QQQ"], require_current=True)
         from .data import align
         dates, bars = align(histories)
         index = len(dates) - 1
@@ -175,12 +233,12 @@ class Service:
         minute = new_york.hour * 60 + new_york.minute - (9 * 60 + 30)
         if new_york.weekday() > 4 or minute < 15 or minute >= 390:
             raise ValueError("New entries require an open US trading session after 9:45 a.m. Eastern")
-        histories = load_universe(self.market, ["SPY", "QQQ"])
+        histories = self._market_histories(["SPY", "QQQ"], require_current=True)
         from .data import align
         dates, bars = align(histories)
         index = len(dates) - 1
         last_date = date.fromisoformat(dates[-1])
-        if (date.today() - last_date).days > 4:
+        if (new_york.date() - last_date).days > 4:
             raise ValueError("Adjusted daily history is stale; refresh research data")
         target = DualMomentum().target(bars, index, {}, {})
         if not target:
@@ -292,7 +350,7 @@ class Service:
         adapter = AlpacaAdapter(paper=True, audit=self.audit)
         account = adapter.account()
         orders = adapter.orders()
-        histories = load_universe(self.market, ["SPY"], refresh=True)
+        histories = self._market_histories(["SPY"], refresh=True)
         latest = histories["SPY"][-1]
         equity = float(account["equity"])
         local_now = datetime.now(ZoneInfo("America/New_York"))

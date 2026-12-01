@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from math import isfinite
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 import csv
 import io
 import json
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import time
 from .gate import GateEvidence, auto_gate, live_gate
+from .data import Bar
 from .risk import RiskDecision
 
 
@@ -141,6 +144,41 @@ class AlpacaAdapter(BrokerAdapter):
     def latest_iex_quote(self, symbol: str) -> dict:
         return self._request("GET", self.DATA_BASE,
                              f"/v2/stocks/{quote(symbol)}/quotes/latest?feed=iex")
+
+    def historical_iex_bars(self, symbol: str) -> list[Bar]:
+        """Free, adjusted IEX daily bars; omit today's bar until it is complete."""
+        now = datetime.now(ZoneInfo("America/New_York"))
+        params = {"timeframe": "1Day", "start": "2016-01-01",
+                  "end": (now.astimezone(timezone.utc) - timedelta(minutes=15)).isoformat(),
+                  "adjustment": "all", "feed": "iex", "sort": "asc", "limit": 10000}
+        bars = []
+        for _ in range(5):
+            path = f"/v2/stocks/{quote(symbol)}/bars?{urlencode(params)}"
+            result = self._request("GET", self.DATA_BASE, path)
+            if not isinstance(result, dict) or not isinstance(result.get("bars"), list):
+                raise BrokerError(f"Alpaca IEX returned no daily bars for {symbol}")
+            for item in result["bars"]:
+                try:
+                    day = datetime.fromisoformat(item["t"].replace("Z", "+00:00")).date().isoformat()
+                    values = [float(item[key]) for key in ("o", "h", "l", "c")]
+                    volume = int(item["v"])
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    raise BrokerError(f"Alpaca IEX returned malformed daily bars for {symbol}") from None
+                if (day >= now.date().isoformat() and
+                    now.hour * 60 + now.minute < 16 * 60 + 15):
+                    continue
+                if not all(isfinite(value) and value > 0 for value in values) or volume < 0:
+                    raise BrokerError(f"Alpaca IEX returned invalid daily bars for {symbol}")
+                bars.append(Bar(day, *values, volume))
+            token = result.get("next_page_token")
+            if not token:
+                break
+            params["page_token"] = token
+        else:
+            raise BrokerError(f"Alpaca IEX history for {symbol} exceeded the page limit")
+        if len(bars) < 300 or any(left.date >= right.date for left, right in zip(bars, bars[1:])):
+            raise BrokerError(f"Alpaca IEX needs at least 300 ordered daily bars for {symbol}")
+        return bars
 
     def get_order_by_client_id(self, client_id: str) -> dict:
         result = self._request("GET", self.base,

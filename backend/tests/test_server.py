@@ -2,17 +2,53 @@ import json
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from http.server import HTTPServer
 from growthdesk.server import Handler, Service
+from growthdesk.data import Bar
+from growthdesk.brokers import BrokerError
 from growthdesk.risk import RiskDecision
 
 
 class ServerTests(unittest.TestCase):
+    def test_yahoo_failure_falls_back_to_free_alpaca_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            bars = [Bar((date(2016, 1, 1) + timedelta(days=index)).isoformat(),
+                        100, 101, 99, 100, 2_000_000) for index in range(300)]
+            try:
+                with patch("growthdesk.server.load_universe",
+                           side_effect=ValueError("Yahoo history for SPY is unavailable")), \
+                     patch("growthdesk.server.AlpacaAdapter") as adapter:
+                    adapter.return_value.historical_iex_bars.return_value = bars
+                    histories = service._market_histories(["SPY", "QQQ"])
+                    self.assertEqual(len(histories["QQQ"]), 300)
+                    self.assertEqual(adapter.return_value.historical_iex_bars.call_count, 2)
+                    self.assertIn("Alpaca IEX", service.market.source("SPY")[0])
+                    self.assertIn("market_fallback", service.settings.export_events())
+            finally:
+                service.close()
+
+    def test_failed_fallback_explains_paper_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            try:
+                with patch("growthdesk.server.load_universe",
+                           side_effect=ValueError("Yahoo history for SPY is unavailable")), \
+                     patch("growthdesk.server.AlpacaAdapter") as adapter:
+                    adapter.return_value.historical_iex_bars.side_effect = BrokerError(
+                        "Add GrowthDesk.AlpacaPaper.Key to macOS Keychain before connecting")
+                    with self.assertRaisesRegex(ValueError, "Check the paper key ID, secret"):
+                        service._market_histories(["SPY", "QQQ"])
+            finally:
+                service.close()
+
     def test_closed_session_blocks_before_loading_prices(self):
         class AfterHours(datetime):
             @classmethod

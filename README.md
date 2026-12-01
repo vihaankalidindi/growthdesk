@@ -2,6 +2,8 @@
 
 GrowthDesk is a local, paper-first trading research project for one Mac user. It contains a Python research and risk service, a historical paper simulator, an Alpaca order adapter, a Fidelity read-only handoff, an IBKR paper adapter, and a native SwiftUI app. It does **not** promise profit. Every trade can lose money, and a stop order cannot guarantee its fill price.
 
+The trading decision rule currently used for Alpaca ETF signals is fixed dual momentum on SPY and QQQ, followed by an independent risk engine. No GPT model runs inside the app to select trades. The project was vibe coded with GPT 6.2 Sol Max; AI-assisted code generation does not validate trading performance.
+
 ## Current result
 
 The fixed-period ETF dual-momentum research screen passed its historical review, but the stricter risk-sized historical paper replay **underperformed SPY buy and hold**. Starting with $100,000 on 2015-01-02, the replay ended at $114,587 on 2026-11-25, versus $430,769 for SPY and $680,400 for QQQ. These are simulations, not a forecast. Read [the backtests](backend/reports/backtests.md) and [the paper report](backend/reports/paper_run.md) before interpreting a signal. The later evaluation period was inspected during strategy admission and is no longer untouched evidence.
@@ -25,7 +27,7 @@ The last command replays history, rather than advancing the forward-paper live g
 
 [Download the Mac installer from Releases](https://github.com/vihaankalidindi/growthdesk/releases/latest) and choose `GrowthDesk-Apple-Silicon.pkg` under **Assets**. Open the PKG to install GrowthDesk in Applications. If macOS blocks the unnotarized installer, Control-click it and choose **Open**. The ZIP containing `GrowthDesk.app` is also available on the same page. The release includes its Python service; installing Python or Xcode is not required to run the downloaded app. This preview is built for Apple Silicon Macs and has not been authenticated against your broker accounts.
 
-The GitHub Actions workflow builds and tests the Mac app, bundles its Python runtime, and attaches the PKG and ZIP to a release after a successful push to `main`. A failed build creates no release.
+The GitHub Actions workflow builds and tests the Mac app, bundles its Python runtime, and attaches the PKG and ZIP to a release after a successful push to `main`. A failed build creates no release. Alpha versions use `0.<milestone>.<patch>`; increment the third number for bug fixes. `VERSION` sets the release tag, app version, and installer version together.
 
 ## Build from source (developers)
 
@@ -59,7 +61,7 @@ Fidelity access is read-only through an approved SnapTrade Personal connection. 
 - The IBKR adapter uses the official local Client Portal Gateway for a paper DU account. The app can request an IBKR paper account snapshot after you enter the DU account ID, but no authenticated Gateway was available for an end-to-end test. The app does not yet route its Orders screen to IBKR.
 - The app performs broker sync and signal generation on user action. Selecting a paper approval type as `auto` submits a generated proposal without another approval click; it does not start a background strategy schedule. Live auto remains locked by the gate. Monitoring and reports require an open app or a user-triggered sync; there is no unattended alert daemon.
 - Historical paper fills include distributions through adjusted price data, but Alpaca's own paper environment says it does not simulate dividends. Forward Alpaca performance therefore needs careful interpretation when compared with a total-return SPY series. The simulator does not model latency, queue position, deep-book fills or market impact. Its partial-fill rule is a seeded approximation of Alpaca's documented 10% behavior.
-- Yahoo's chart data is used for research and is not an official trading data SLA. Alpaca IEX quotes are used before a broker order proposal; the app blocks stale quotes and stale daily history. Free options quotes are not used for order submission.
+- Yahoo's chart data is used for research and is not an official trading data SLA. If Yahoo daily history is unreachable, ETF signals, historical paper replay, Fidelity manual targets, and Alpaca paper sync can fall back to free Alpaca IEX adjusted daily bars using paper API keys. IEX covers one exchange, so its prices and volume can differ from consolidated history. Research report refresh still requires Yahoo's longer history for 2008 and the fixed train period. Alpaca IEX quotes are used before a broker order proposal; the app blocks stale quotes and stale daily history. Free options quotes are not used for order submission.
 
 The app never automates Fidelity's website or submits Fidelity orders. Fidelity's [Terms of Use](https://osip.fidelity.com/terms-of-use) restrict automated third-party access, and SnapTrade lists Fidelity as read-only.
 

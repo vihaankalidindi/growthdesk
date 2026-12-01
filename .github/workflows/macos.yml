@@ -35,9 +35,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.${{ github.run_number }}" \
+          version="$(cat VERSION)"
+          gh release create "v$version" \
             dist/GrowthDesk-Apple-Silicon.pkg \
             dist/GrowthDesk-Apple-Silicon.zip \
             --target "$GITHUB_SHA" \
-            --title "GrowthDesk for Apple Silicon" \
+            --title "GrowthDesk $version Alpha for Apple Silicon" \
             --notes "Paper-first preview. Download the PKG installer, then Control-click and choose Open if macOS asks. The ZIP containing GrowthDesk.app is also available. This build includes its Python service; Python and Xcode are not needed on the Mac. The installer is not Apple notarized. Live trading stays locked until the forward-paper gate passes. Historical paper underperformed SPY."

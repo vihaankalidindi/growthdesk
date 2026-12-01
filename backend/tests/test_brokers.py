@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
@@ -14,6 +15,50 @@ class FakeSecrets:
 
 
 class BrokerTests(unittest.TestCase):
+    def test_alpaca_history_omits_incomplete_current_day(self):
+        class DuringSession(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 1, 11, 0, tzinfo=tz)
+
+        with tempfile.TemporaryDirectory() as directory:
+            bars = [{"t": (date(2026, 11, 30) - timedelta(days=299-index)).isoformat() + "T09:00:00Z",
+                     "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.5, "v": 2_000_000}
+                    for index in range(300)]
+            bars.append({**bars[-1], "t": "2026-12-01T09:00:00Z"})
+            audit = BrokerAudit(Path(directory) / "audit.sqlite")
+            try:
+                adapter = AlpacaAdapter(paper=True, audit=audit, secrets=FakeSecrets(),
+                                        transport=lambda *_: (200, {"bars": bars}))
+                with patch("growthdesk.brokers.datetime", DuringSession):
+                    result = adapter.historical_iex_bars("SPY")
+                self.assertEqual(result[-1].date, "2026-11-30")
+                self.assertEqual(len(result), 300)
+            finally:
+                audit.close()
+
+    def test_alpaca_free_daily_history_uses_iex_and_adjustments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            urls = []
+            bars = [{"t": (date(2016, 1, 1) + timedelta(days=index)).isoformat() + "T09:00:00Z",
+                     "o": 100.0, "h": 101.0, "l": 99.0, "c": 100.5, "v": 2_000_000}
+                    for index in range(300)]
+            def transport(method, url, headers, payload):
+                urls.append(url)
+                return 200, {"bars": bars, "next_page_token": None}
+            audit = BrokerAudit(Path(directory) / "audit.sqlite")
+            try:
+                adapter = AlpacaAdapter(paper=True, audit=audit, secrets=FakeSecrets(), transport=transport)
+                result = adapter.historical_iex_bars("SPY")
+                self.assertEqual(len(result), 300)
+                self.assertEqual(result[0].date, "2016-01-01")
+                self.assertIn("data.alpaca.markets/v2/stocks/SPY/bars?", urls[0])
+                self.assertIn("feed=iex", urls[0])
+                self.assertIn("adjustment=all", urls[0])
+                self.assertIn("timeframe=1Day", urls[0])
+            finally:
+                audit.close()
+
     def test_alpaca_paper_and_live_are_separate_and_live_gate_blocks(self):
         with tempfile.TemporaryDirectory() as directory:
             calls = []

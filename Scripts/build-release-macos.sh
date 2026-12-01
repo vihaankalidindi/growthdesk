@@ -8,6 +8,7 @@ fi
 
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
+version="$(cat "$project_dir/VERSION")"
 
 # PyInstaller carries CPython and the local backend inside the downloadable app.
 python3 -m PyInstaller --noconfirm --clean --onedir \
@@ -34,7 +35,7 @@ ditto -c -k --sequesterRsrc --keepParent "$app_dir" \
 pkg_dir="$project_dir/dist/GrowthDesk-Apple-Silicon.pkg"
 rm -f "$pkg_dir"
 pkgbuild --component "$app_dir" --install-location /Applications \
-    --identifier com.growthdesk.local --version 0.1.0 "$pkg_dir"
+    --identifier com.growthdesk.local --version "$version" "$pkg_dir"
 rm -rf "$project_dir/.release-build/package-check"
 pkgutil --expand "$pkg_dir" "$project_dir/.release-build/package-check"
 test -f "$project_dir/.release-build/package-check/PackageInfo"

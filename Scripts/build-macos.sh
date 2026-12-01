@@ -23,6 +23,11 @@ fi
 
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
+version="$(cat "$project_dir/VERSION")"
+if [[ ! "$version" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then
+    echo "VERSION must use the alpha format 0.<milestone>.<patch>." >&2
+    exit 1
+fi
 python_bin=""
 for candidate in "${GROWTHDESK_PYTHON:-}" "$(command -v python3 || true)" \
     /usr/local/bin/python3 /opt/homebrew/bin/python3 \
@@ -44,6 +49,25 @@ app_dir="$project_dir/dist/GrowthDesk.app"
 rm -rf "$app_dir"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
 cp "$binary_dir/GrowthDesk" "$app_dir/Contents/MacOS/GrowthDesk"
+icon_tmp="$(mktemp -d "${TMPDIR:-/tmp}/GrowthDeskIcon.XXXXXX")"
+trap 'rm -rf "$icon_tmp"' EXIT
+iconset="$icon_tmp/AppIcon.iconset"
+mkdir "$iconset"
+make_icon_size() {
+    sips -s format png -z "$1" "$1" "$project_dir/Assets/AppIcon.png" \
+        --out "$iconset/$2" >/dev/null
+}
+make_icon_size 16 icon_16x16.png
+make_icon_size 32 icon_16x16@2x.png
+make_icon_size 32 icon_32x32.png
+make_icon_size 64 icon_32x32@2x.png
+make_icon_size 128 icon_128x128.png
+make_icon_size 256 icon_128x128@2x.png
+make_icon_size 256 icon_256x256.png
+make_icon_size 512 icon_256x256@2x.png
+make_icon_size 512 icon_512x512.png
+make_icon_size 1024 icon_512x512@2x.png
+iconutil -c icns -o "$app_dir/Contents/Resources/AppIcon.icns" "$iconset"
 printf '%s\n' "$python_bin" > "$app_dir/Contents/Resources/python-path.txt"
 cp -R "$project_dir/backend" "$app_dir/Contents/Resources/backend"
 cp -R "$project_dir/docs" "$app_dir/Contents/Resources/docs"
@@ -55,7 +79,7 @@ if [[ -n "${GROWTHDESK_SERVICE_DIR:-}" ]]; then
     cp -R "$GROWTHDESK_SERVICE_DIR" "$app_dir/Contents/Resources/Service"
 fi
 find "$app_dir/Contents/Resources/backend" -type d -name __pycache__ -prune -exec rm -rf {} +
-cat > "$app_dir/Contents/Info.plist" <<'PLIST'
+cat > "$app_dir/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -65,9 +89,10 @@ cat > "$app_dir/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key><string>com.growthdesk.local</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>GrowthDesk</string>
+    <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

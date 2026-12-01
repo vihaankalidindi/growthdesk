@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 import json
 import sqlite3
 import sys
@@ -106,12 +107,16 @@ def fetch_yahoo(symbol: str, start: int = 946684800) -> list[Bar]:
         for event in dividends.values()
     }
     bars = []
+    new_york = datetime.now(ZoneInfo("America/New_York"))
     for index, timestamp in enumerate(item["timestamp"]):
         raw = quote["close"][index]
         adj = adjusted[index]
         if raw is None or adj is None or raw <= 0 or adj <= 0:
             continue
         day = datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
+        if (day >= new_york.date().isoformat() and
+            new_york.hour * 60 + new_york.minute < 16 * 60 + 15):
+            continue
         factor = adj / raw
         values = [quote[key][index] for key in ("open", "high", "low")]
         if any(value is None or value <= 0 for value in values):
