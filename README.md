@@ -23,9 +23,9 @@ The last command replays history, rather than advancing the forward-paper live g
 
 ## Install the macOS app from GitHub
 
-Open this repository's **Releases** page and download `GrowthDesk-Apple-Silicon.zip`. Double-click the ZIP, move `GrowthDesk.app` to Applications, then Control-click the app and choose **Open** the first time macOS asks. The release includes its Python service; installing Python or Xcode is not required to run the downloaded app. This preview is built for Apple Silicon Macs and is ad-hoc signed, not Apple notarized. It has not been authenticated against your broker accounts.
+[Download the Mac installer from Releases](https://github.com/vihaankalidindi/growthdesk/releases/latest) and choose `GrowthDesk-Apple-Silicon.pkg` under **Assets**. Open the PKG to install GrowthDesk in Applications. If macOS blocks the unnotarized installer, Control-click it and choose **Open**. The ZIP containing `GrowthDesk.app` is also available on the same page. The release includes its Python service; installing Python or Xcode is not required to run the downloaded app. This preview is built for Apple Silicon Macs and has not been authenticated against your broker accounts.
 
-The GitHub Actions workflow builds and tests the Mac app, bundles its Python runtime, and attaches the ZIP to a release after a successful push to `main`. A failed build creates no release.
+The GitHub Actions workflow builds and tests the Mac app, bundles its Python runtime, and attaches the PKG and ZIP to a release after a successful push to `main`. A failed build creates no release.
 
 ## Build from source (developers)
 

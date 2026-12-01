@@ -31,4 +31,11 @@ codesign --force --deep --sign - "$app_dir"
 codesign --verify --deep --strict "$app_dir"
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" \
     "$project_dir/dist/GrowthDesk-Apple-Silicon.zip"
-echo "Packaged $project_dir/dist/GrowthDesk-Apple-Silicon.zip"
+pkg_dir="$project_dir/dist/GrowthDesk-Apple-Silicon.pkg"
+rm -f "$pkg_dir"
+pkgbuild --component "$app_dir" --install-location /Applications \
+    --identifier com.growthdesk.local --version 0.1.0 "$pkg_dir"
+rm -rf "$project_dir/.release-build/package-check"
+pkgutil --expand "$pkg_dir" "$project_dir/.release-build/package-check"
+test -f "$project_dir/.release-build/package-check/PackageInfo"
+echo "Packaged $pkg_dir and $project_dir/dist/GrowthDesk-Apple-Silicon.zip"

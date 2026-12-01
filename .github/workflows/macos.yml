@@ -22,11 +22,13 @@ jobs:
         run: python3 -m pip install 'pyinstaller==6.22.3' 'snaptrade-python-sdk==13.4.12'
       - name: Build self-contained Apple Silicon app
         run: bash Scripts/build-release-macos.sh
-      - name: Upload build artifact
+      - name: Upload Mac installers
         uses: actions/upload-artifact@v4
         with:
           name: GrowthDesk-Apple-Silicon
-          path: dist/GrowthDesk-Apple-Silicon.zip
+          path: |
+            dist/GrowthDesk-Apple-Silicon.pkg
+            dist/GrowthDesk-Apple-Silicon.zip
           if-no-files-found: error
       - name: Publish download on GitHub Releases
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -34,7 +36,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v0.1.${{ github.run_number }}" \
+            dist/GrowthDesk-Apple-Silicon.pkg \
             dist/GrowthDesk-Apple-Silicon.zip \
             --target "$GITHUB_SHA" \
             --title "GrowthDesk for Apple Silicon" \
-            --notes "Paper-first preview. Download the ZIP, extract GrowthDesk.app, and open it. This build includes its Python service; Python and Xcode are not needed on the Mac. The app is ad-hoc signed but not Apple notarized, so macOS may require Control-click → Open. Live trading stays locked until the forward-paper gate passes. Historical paper underperformed SPY."
+            --notes "Paper-first preview. Download the PKG installer, then Control-click and choose Open if macOS asks. The ZIP containing GrowthDesk.app is also available. This build includes its Python service; Python and Xcode are not needed on the Mac. The installer is not Apple notarized. Live trading stays locked until the forward-paper gate passes. Historical paper underperformed SPY."
