@@ -1,0 +1,321 @@
+{
+  "generated_at": "2026-11-27T09:55:07+00:00",
+  "provider": "Yahoo Finance chart adjusted OHLC",
+  "symbols": [
+    "SPY",
+    "QQQ",
+    "AAPL",
+    "MSFT",
+    "JPM",
+    "JNJ",
+    "PG"
+  ],
+  "shared_dates": [
+    "2000-01-03",
+    "2026-11-25"
+  ],
+  "train": [
+    "2003-01-01",
+    "2014-12-31"
+  ],
+  "test": [
+    "2015-01-01",
+    "2026-11-25"
+  ],
+  "cost_bps_one_way": 10.0,
+  "results": {
+    "buy_hold_spy": {
+      "train": {
+        "strategy": "buy_hold_spy",
+        "start": "2003-01-02",
+        "end": "2014-12-31",
+        "ending_equity": 285002.5821487309,
+        "total_return": 1.8500258214873089,
+        "cagr": 0.09132541760457302,
+        "sharpe": 0.5468882721660345,
+        "sortino": 0.7763628700090046,
+        "max_drawdown": 0.5518944072705724,
+        "win_rate": null,
+        "profit_factor": null,
+        "trades": 1,
+        "average_holding_sessions": null,
+        "trading_costs": 99.90009990008537
+      },
+      "test": {
+        "strategy": "buy_hold_spy",
+        "start": "2015-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 430769.16899187036,
+        "total_return": 3.3076916899187037,
+        "cagr": 0.13088644378297198,
+        "sharpe": 0.7867064703336729,
+        "sortino": 1.1083968980909886,
+        "max_drawdown": 0.33717268745960116,
+        "win_rate": null,
+        "profit_factor": null,
+        "trades": 1,
+        "average_holding_sessions": null,
+        "trading_costs": 99.90009990009077
+      },
+      "full": {
+        "strategy": "buy_hold_spy",
+        "start": "2003-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 1206091.158447931,
+        "total_return": 11.06091158447931,
+        "cagr": 0.10999180588891155,
+        "sharpe": 0.6554526794728245,
+        "sortino": 0.9270784081547248,
+        "max_drawdown": 0.5518944072705724,
+        "win_rate": null,
+        "profit_factor": null,
+        "trades": 1,
+        "average_holding_sessions": null,
+        "trading_costs": 99.90009990008537
+      },
+      "stress": {
+        "2008": -0.3679506112417723,
+        "2020": 0.18331608395035714,
+        "2022": -0.18175380112599426
+      },
+      "paper_enabled": false,
+      "reason": "Comparison benchmark."
+    },
+    "dual_momentum": {
+      "train": {
+        "strategy": "dual_momentum",
+        "start": "2003-01-02",
+        "end": "2014-12-31",
+        "ending_equity": 342763.76898479986,
+        "total_return": 2.4276376898479985,
+        "cagr": 0.10826076722237232,
+        "sharpe": 0.7450274118497958,
+        "sortino": 1.0564498072598023,
+        "max_drawdown": 0.24556885976342935,
+        "win_rate": 0.6666666666666666,
+        "profit_factor": 8.911850728772368,
+        "trades": 25,
+        "average_holding_sessions": 189,
+        "trading_costs": 4064.2777539763524
+      },
+      "test": {
+        "strategy": "dual_momentum",
+        "start": "2015-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 483229.1547771545,
+        "total_return": 3.832291547771545,
+        "cagr": 0.1418854071570712,
+        "sharpe": 0.7747867960113518,
+        "sortino": 1.0861555311487658,
+        "max_drawdown": 0.2855938516512131,
+        "win_rate": 0.7142857142857143,
+        "profit_factor": 5.607847777432854,
+        "trades": 43,
+        "average_holding_sessions": 128,
+        "trading_costs": 10486.935785375588
+      },
+      "full": {
+        "strategy": "dual_momentum",
+        "start": "2003-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 1644536.3634783535,
+        "total_return": 15.445363634783536,
+        "cagr": 0.12451021651550276,
+        "sharpe": 0.7538609580503506,
+        "sortino": 1.0609994743363211,
+        "max_drawdown": 0.2855938516512131,
+        "win_rate": 0.696969696969697,
+        "profit_factor": 4.442410606065815,
+        "trades": 67,
+        "average_holding_sessions": 158.45454545454547,
+        "trading_costs": 43304.738155740095
+      },
+      "stress": {
+        "2008": -0.15583328934374852,
+        "2020": 0.4840612460945035,
+        "2022": -0.19384049995745134
+      },
+      "paper_enabled": true,
+      "reason": "Passed positive-return, Sharpe > 0.5, half-SPY-CAGR, and SPY-drawdown review screen."
+    },
+    "cross_sectional_momentum": {
+      "train": {
+        "strategy": "cross_sectional_momentum",
+        "start": "2003-01-02",
+        "end": "2014-12-31",
+        "ending_equity": 437545.9356568366,
+        "total_return": 3.375459356568366,
+        "cagr": 0.13106975908421736,
+        "sharpe": 0.7986785528860149,
+        "sortino": 1.17030835105004,
+        "max_drawdown": 0.3424090874856961,
+        "win_rate": 0.75,
+        "profit_factor": 3.0839032353658786,
+        "trades": 445,
+        "average_holding_sessions": 197.01315789473685,
+        "trading_costs": 13239.413178971237
+      },
+      "test": {
+        "strategy": "cross_sectional_momentum",
+        "start": "2015-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 445421.3822772204,
+        "total_return": 3.4542138227722035,
+        "cagr": 0.1340768426719099,
+        "sharpe": 0.7228218085423783,
+        "sortino": 1.0316955443685474,
+        "max_drawdown": 0.36031567713509016,
+        "win_rate": 0.7931034482758621,
+        "profit_factor": 2.749265280983798,
+        "trades": 446,
+        "average_holding_sessions": 307.0344827586207,
+        "trading_costs": 10002.470863493256
+      },
+      "full": {
+        "strategy": "cross_sectional_momentum",
+        "start": "2003-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 1907418.570879323,
+        "total_return": 18.07418570879323,
+        "cagr": 0.1315205965059476,
+        "sharpe": 0.75303251984263,
+        "sortino": 1.0859899326331472,
+        "max_drawdown": 0.36334381778863123,
+        "win_rate": 0.7799145299145299,
+        "profit_factor": 2.655514921000888,
+        "trades": 892,
+        "average_holding_sessions": 260.21153846153845,
+        "trading_costs": 52066.729726817255
+      },
+      "stress": {
+        "2008": -0.2959390658071217,
+        "2020": 0.21047903640900945,
+        "2022": -0.20408813432670692
+      },
+      "paper_enabled": false,
+      "reason": "Static list of surviving 2026 stocks creates survivorship bias. A point-in-time universe is required."
+    },
+    "etf_trend": {
+      "train": {
+        "strategy": "etf_trend",
+        "start": "2003-01-02",
+        "end": "2014-12-31",
+        "ending_equity": 187814.29144781627,
+        "total_return": 0.8781429144781627,
+        "cagr": 0.05400078069012548,
+        "sharpe": 0.5468540109661326,
+        "sortino": 0.7611955690621858,
+        "max_drawdown": 0.1671858817832832,
+        "win_rate": 0.66,
+        "profit_factor": 3.3479195159278103,
+        "trades": 80,
+        "average_holding_sessions": 96.06,
+        "trading_costs": 3675.6338587293008
+      },
+      "test": {
+        "strategy": "etf_trend",
+        "start": "2015-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 238485.64441098526,
+        "total_return": 1.3848564441098525,
+        "cagr": 0.07594880101784884,
+        "sharpe": 0.6855711406983651,
+        "sortino": 0.9317235776904144,
+        "max_drawdown": 0.16263764769943134,
+        "win_rate": 0.7547169811320755,
+        "profit_factor": 4.867830585209616,
+        "trades": 84,
+        "average_holding_sessions": 131.41509433962264,
+        "trading_costs": 4195.2987573866385
+      },
+      "full": {
+        "strategy": "etf_trend",
+        "start": "2003-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 460937.31543078774,
+        "total_return": 3.6093731543078773,
+        "cagr": 0.0661362191774102,
+        "sharpe": 0.6265358755047263,
+        "sortino": 0.8614917429719017,
+        "max_drawdown": 0.1671858817832832,
+        "win_rate": 0.7184466019417476,
+        "profit_factor": 4.734547152343304,
+        "trades": 162,
+        "average_holding_sessions": 117.05825242718447,
+        "trading_costs": 11591.087501496862
+      },
+      "stress": {
+        "2008": -0.030687965683851903,
+        "2020": 0.1588905896282109,
+        "2022": -0.0789964830624269
+      },
+      "paper_enabled": true,
+      "reason": "Passed positive-return, Sharpe > 0.5, half-SPY-CAGR, and SPY-drawdown review screen."
+    },
+    "etf_mean_reversion": {
+      "train": {
+        "strategy": "etf_mean_reversion",
+        "start": "2003-01-02",
+        "end": "2014-12-31",
+        "ending_equity": 101589.19307820946,
+        "total_return": 0.01589193078209461,
+        "cagr": 0.0013165208178853582,
+        "sharpe": 0.0782429644577626,
+        "sortino": 0.11311473787778095,
+        "max_drawdown": 0.054750563845305744,
+        "win_rate": 0.6558441558441559,
+        "profit_factor": 1.1264267451163474,
+        "trades": 304,
+        "average_holding_sessions": 5.0064935064935066,
+        "trading_costs": 2531.317429483157
+      },
+      "test": {
+        "strategy": "etf_mean_reversion",
+        "start": "2015-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 109045.07783035192,
+        "total_return": 0.09045077830351911,
+        "cagr": 0.007319765936971034,
+        "sharpe": 0.36663933448539615,
+        "sortino": 0.5213634642930256,
+        "max_drawdown": 0.04045922071827712,
+        "win_rate": 0.6907894736842105,
+        "profit_factor": 1.7055368710250622,
+        "trades": 295,
+        "average_holding_sessions": 4.697368421052632,
+        "trading_costs": 2610.379569215296
+      },
+      "full": {
+        "strategy": "etf_mean_reversion",
+        "start": "2003-01-02",
+        "end": "2026-11-25",
+        "ending_equity": 110778.01465936005,
+        "total_return": 0.10778014659360058,
+        "cagr": 0.00429896177426059,
+        "sharpe": 0.22638827757992494,
+        "sortino": 0.3243966514583336,
+        "max_drawdown": 0.054750563845305744,
+        "win_rate": 0.673202614379085,
+        "profit_factor": 1.4195298240386365,
+        "trades": 599,
+        "average_holding_sessions": 4.852941176470588,
+        "trading_costs": 5183.180970127417
+      },
+      "stress": {
+        "2008": -0.03594285611885295,
+        "2020": -0.02179169407162551,
+        "2022": -0.002916288537377465
+      },
+      "paper_enabled": false,
+      "reason": "Failed the out-of-sample review screen."
+    },
+    "quality_profitability": {
+      "paper_enabled": false,
+      "reason": "No point-in-time published profitability history was available. Current fundamentals would leak future information into this test.",
+      "train": null,
+      "test": null,
+      "full": null,
+      "stress": null
+    }
+  }
+}

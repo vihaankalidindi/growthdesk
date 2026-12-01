@@ -1,0 +1,142 @@
+"""Adjusted daily research bars cached locally in SQLite."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.request import Request, urlopen
+import json
+import sqlite3
+import sys
+
+
+@dataclass(frozen=True)
+class Bar:
+    date: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int
+    dividend: float = 0.0
+
+
+def app_data_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/GrowthDesk"
+    return Path.home() / ".local/share/GrowthDesk"
+
+
+class MarketStore:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS bars (
+                symbol TEXT NOT NULL, date TEXT NOT NULL, open REAL NOT NULL,
+                high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
+                volume INTEGER NOT NULL, dividend REAL NOT NULL,
+                PRIMARY KEY (symbol, date)
+            );
+            CREATE TABLE IF NOT EXISTS sources (
+                symbol TEXT PRIMARY KEY, provider TEXT NOT NULL, fetched_at TEXT NOT NULL
+            );
+        """)
+
+    def close(self) -> None:
+        self.db.close()
+
+    def put(self, symbol: str, bars: list[Bar], provider: str) -> None:
+        if not bars or any(bar.close <= 0 or bar.high <= 0 or bar.low <= 0 for bar in bars):
+            raise ValueError("History needs finite positive daily prices")
+        if any(left.date >= right.date for left, right in zip(bars, bars[1:])):
+            raise ValueError("History dates must increase without duplicates")
+        with self.db:
+            self.db.execute("DELETE FROM bars WHERE symbol=?", (symbol,))
+            self.db.executemany(
+                "INSERT INTO bars VALUES (?,?,?,?,?,?,?,?)",
+                [(symbol, b.date, b.open, b.high, b.low, b.close, b.volume, b.dividend) for b in bars],
+            )
+            self.db.execute("INSERT OR REPLACE INTO sources VALUES (?,?,?)", (
+                symbol, provider, datetime.now(timezone.utc).isoformat()))
+
+    def get(self, symbol: str) -> list[Bar]:
+        rows = self.db.execute(
+            "SELECT date,open,high,low,close,volume,dividend FROM bars WHERE symbol=? ORDER BY date",
+            (symbol,),
+        ).fetchall()
+        return [Bar(*row) for row in rows]
+
+    def source(self, symbol: str) -> tuple[str, str] | None:
+        return self.db.execute("SELECT provider,fetched_at FROM sources WHERE symbol=?", (symbol,)).fetchone()
+
+
+def fetch_yahoo(symbol: str, start: int = 946684800) -> list[Bar]:
+    """Yahoo chart endpoint is used for research data only and has no uptime guarantee."""
+    import re
+    if not re.fullmatch(r"[A-Z]{1,6}(?:[.-][A-Z]{1,2})?", symbol):
+        raise ValueError("Invalid US ticker")
+    end = int(datetime.now(timezone.utc).timestamp()) + 86400
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+           f"?period1={start}&period2={end}&interval=1d&events=div%2Csplits&includeAdjustedClose=true")
+    request = Request(url, headers={"User-Agent": "Mozilla/5.0 GrowthDesk/0.1"})
+    with urlopen(request, timeout=20) as response:
+        payload = json.load(response)
+    item = (payload.get("chart", {}).get("result") or [None])[0]
+    if not item or item.get("meta", {}).get("symbol", "").upper() != symbol:
+        raise ValueError(f"Yahoo did not return daily history for {symbol}")
+    quote = item["indicators"]["quote"][0]
+    adjusted = item["indicators"].get("adjclose", [{}])[0].get("adjclose")
+    if adjusted is None:
+        raise ValueError(f"Yahoo returned no dividend-adjusted closes for {symbol}")
+    dividends = item.get("events", {}).get("dividends", {})
+    dividend_by_date = {
+        datetime.fromtimestamp(int(event["date"]), timezone.utc).date().isoformat(): float(event["amount"])
+        for event in dividends.values()
+    }
+    bars = []
+    for index, timestamp in enumerate(item["timestamp"]):
+        raw = quote["close"][index]
+        adj = adjusted[index]
+        if raw is None or adj is None or raw <= 0 or adj <= 0:
+            continue
+        day = datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
+        factor = adj / raw
+        values = [quote[key][index] for key in ("open", "high", "low")]
+        if any(value is None or value <= 0 for value in values):
+            continue
+        bars.append(Bar(day, *(float(value * factor) for value in values), float(adj),
+                        int(quote["volume"][index] or 0), dividend_by_date.get(day, 0.0)))
+    if len(bars) < 300:
+        raise ValueError(f"Yahoo returned fewer than 300 daily bars for {symbol}")
+    if any(left.date >= right.date for left, right in zip(bars, bars[1:])):
+        raise ValueError(f"Yahoo returned unsorted or duplicate dates for {symbol}")
+    return bars
+
+
+def load_universe(store: MarketStore, symbols: list[str], refresh: bool = False) -> dict[str, list[Bar]]:
+    result = {}
+    for symbol in symbols:
+        bars = [] if refresh else store.get(symbol)
+        if not bars:
+            bars = fetch_yahoo(symbol)
+            store.put(symbol, bars, "Yahoo Finance chart, dividend-adjusted")
+        result[symbol] = bars
+    return result
+
+
+def align(histories: dict[str, list[Bar]]) -> tuple[list[str], dict[str, list[Bar]]]:
+    if not histories:
+        raise ValueError("No market histories")
+    dates = set.intersection(*(set(bar.date for bar in bars) for bars in histories.values()))
+    ordered = sorted(dates)
+    if len(ordered) < 300:
+        raise ValueError("Fewer than 300 overlapping trading sessions")
+    aligned = {}
+    for symbol, bars in histories.items():
+        lookup = {bar.date: bar for bar in bars}
+        aligned[symbol] = [lookup[date] for date in ordered]
+    return ordered, aligned

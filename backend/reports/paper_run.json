@@ -1,0 +1,27 @@
+{
+  "start": "2015-01-02",
+  "end": "2026-11-25",
+  "ending_equity": 114586.77024154837,
+  "total_return": 0.14586770241548375,
+  "cagr": 0.01153421600601634,
+  "sharpe": 0.5815815284039889,
+  "sortino": 0.7830623524481856,
+  "max_drawdown": 0.031353416008959245,
+  "win_rate": 0.46875,
+  "profit_factor": 3.223101096827068,
+  "average_holding_sessions": 127.53125,
+  "fills": 60,
+  "halted": false,
+  "benchmark": {
+    "SPY": {
+      "ending_equity": 430769.16899187036,
+      "return": 3.3076916899187037
+    },
+    "QQQ": {
+      "ending_equity": 680400.4865283765,
+      "return": 5.804004865283765
+    }
+  },
+  "underperformed_spy": true,
+  "model": "Adjusted prices include dividends. No queue position, latency, deep-book fill, price improvement, or market impact is modeled. Ten percent of eligible orders fill partially by seeded random draw. Paper profit does not prove this will make money live."
+}

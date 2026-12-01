@@ -1,0 +1,77 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "Build GrowthDesk.app on macOS 14 or later with Xcode Command Line Tools installed." >&2
+    exit 1
+fi
+
+# Recent macOS SDKs require SwiftUI macro plugins supplied with full Xcode.
+# Select it for this build even when Command Line Tools is the system default.
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+selected_developer_dir="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+if [[ -z "$selected_developer_dir" || "$selected_developer_dir" == *CommandLineTools* ]]; then
+    echo "Full Xcode is required for this SwiftUI build. Install Xcode from the Mac App Store, open it once, then rerun this script." >&2
+    exit 1
+fi
+if ! xcodebuild -version >/dev/null 2>&1; then
+    echo "Open Xcode once to finish installation and accept its license, then rerun this script." >&2
+    exit 1
+fi
+
+project_dir="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_dir"
+python_bin=""
+for candidate in "${GROWTHDESK_PYTHON:-}" "$(command -v python3 || true)" \
+    /usr/local/bin/python3 /opt/homebrew/bin/python3 \
+    /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
+    if [[ -n "$candidate" && -x "$candidate" ]] &&
+        "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+        python_bin="$candidate"
+        break
+    fi
+done
+if [[ -z "$python_bin" ]]; then
+    echo "Python 3.11 or newer was not found. Install the macOS package from https://www.python.org/downloads/macos/ and rerun this script." >&2
+    exit 1
+fi
+PYTHONPATH="$project_dir/backend" "$python_bin" -m unittest discover -s "$project_dir/backend/tests" -q
+swift build -c release --product GrowthDesk
+binary_dir="$(swift build -c release --show-bin-path)"
+app_dir="$project_dir/dist/GrowthDesk.app"
+rm -rf "$app_dir"
+mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
+cp "$binary_dir/GrowthDesk" "$app_dir/Contents/MacOS/GrowthDesk"
+printf '%s\n' "$python_bin" > "$app_dir/Contents/Resources/python-path.txt"
+cp -R "$project_dir/backend" "$app_dir/Contents/Resources/backend"
+cp -R "$project_dir/docs" "$app_dir/Contents/Resources/docs"
+if [[ -n "${GROWTHDESK_SERVICE_DIR:-}" ]]; then
+    if [[ ! -x "$GROWTHDESK_SERVICE_DIR/GrowthDeskService" ]]; then
+        echo "The bundled service executable is missing from $GROWTHDESK_SERVICE_DIR" >&2
+        exit 1
+    fi
+    cp -R "$GROWTHDESK_SERVICE_DIR" "$app_dir/Contents/Resources/Service"
+fi
+find "$app_dir/Contents/Resources/backend" -type d -name __pycache__ -prune -exec rm -rf {} +
+cat > "$app_dir/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>GrowthDesk</string>
+    <key>CFBundleIdentifier</key><string>com.growthdesk.local</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>GrowthDesk</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
+PLIST
+printf 'Built %s\n' "$app_dir"

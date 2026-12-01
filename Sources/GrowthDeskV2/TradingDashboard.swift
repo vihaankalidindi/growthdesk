@@ -1,0 +1,895 @@
+import AppKit
+import Charts
+import Security
+import SwiftUI
+
+private enum DeskPage: String, CaseIterable {
+    case overview = "Overview"
+    case paper = "Paper trading"
+    case positions = "Positions"
+    case orders = "Orders"
+    case strategies = "Strategies"
+    case risk = "Risk & controls"
+    case brokers = "Brokers"
+    case journal = "Journal"
+    case guide = "Guide"
+
+    var icon: String {
+        switch self {
+        case .overview: "square.grid.2x2"
+        case .paper: "chart.xyaxis.line"
+        case .positions: "square.stack.3d.up"
+        case .orders: "ticket"
+        case .strategies: "line.3.horizontal.decrease.circle"
+        case .risk: "shield.lefthalf.filled"
+        case .brokers: "building.columns"
+        case .journal: "list.bullet.rectangle"
+        case .guide: "book.closed"
+        }
+    }
+}
+
+private enum Palette {
+    static let background = Color(red: 0.045, green: 0.072, blue: 0.085)
+    static let panel = Color(red: 0.075, green: 0.11, blue: 0.13)
+    static let mint = Color(red: 0.39, green: 0.85, blue: 0.73)
+    static let orange = Color(red: 0.95, green: 0.67, blue: 0.38)
+}
+
+private struct DeskCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14, content: content)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.09)) }
+    }
+}
+
+private struct ChartPoint: Identifiable {
+    let id: Int
+    let date: String
+    let equity: Double
+    let drawdown: Double
+}
+
+struct TradingDashboard: View {
+    @ObservedObject var backend: AppBackend
+    @State private var page = DeskPage.overview
+    @State private var confirmReplay = false
+    @State private var liveCapital = ""
+    @State private var maxLoss = ""
+    @State private var ibkrAccount = ""
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("GrowthDesk", systemImage: "chart.line.uptrend.xyaxis")
+                    .font(.system(size: 21, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Palette.mint)
+                    .padding(.bottom, 20)
+                ForEach(DeskPage.allCases, id: \.self) { item in
+                    Button {
+                        page = item
+                    } label: {
+                        Label(item.rawValue, systemImage: item.icon)
+                            .foregroundStyle(page == item ? Palette.mint : Color.primary.opacity(0.8))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(page == item ? Palette.mint.opacity(0.12) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain)
+                }
+                Spacer()
+                HStack {
+                    Circle().fill(backend.connected ? Palette.mint : Palette.orange).frame(width: 7, height: 7)
+                    Text(backend.connected ? "Local service" : "Disconnected")
+                        .foregroundStyle(.secondary)
+                }.font(.caption)
+            }.padding(18).frame(width: 205).background(Palette.panel)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header
+                    if !backend.connected {
+                        DeskCard {
+                            Text("The local Python service is starting.").font(.headline)
+                            Text("The app keeps its data on this Mac. Python 3.11 or later is required.")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        switch page {
+                        case .overview: overview
+                        case .paper: paperPage
+                        case .positions: positionsPage
+                        case .orders: ordersPage
+                        case .strategies: strategyPage
+                        case .risk: riskPage
+                        case .brokers: brokersPage
+                        case .journal: journalPage
+                        case .guide: guidePage
+                        }
+                    }
+                }.padding(28).frame(maxWidth: 1120)
+            }
+        }.background(Palette.background)
+            .tint(Palette.mint)
+            .confirmationDialog("Replace historical paper replay?", isPresented: $confirmReplay) {
+                Button("Reset and run replay", role: .destructive) {
+                    Task { await backend.runPaper(confirmReset: true) }
+                }
+            } message: {
+                Text("The prior paper account and fills remain in the audit history. A new replay starts at the beginning of the selected dates.")
+            }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(page.rawValue).font(.system(size: 32, weight: .semibold, design: .rounded))
+                Text(backend.message).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(text(backend.settings, "mode").uppercased())
+                .font(.caption.weight(.bold))
+                .foregroundStyle(text(backend.settings, "mode") == "paper" ? Palette.mint : Palette.orange)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Palette.panel, in: Capsule())
+        }
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 16) {
+                metric("Research data", text(backend.status, "data_as_of"), "calendar")
+                metric("Forward paper days", "\(Int(number(backend.gate, "paper_days") ?? 0)) / 60", "clock")
+                metric("Forward paper trades", "\(Int(number(backend.gate, "paper_trades") ?? 0)) / 50", "checkmark.circle")
+            }
+            DeskCard {
+                Text("Live trading gate").font(.title3.weight(.semibold))
+                if flag(backend.gate, "live_allowed") {
+                    Label("All gate conditions currently pass", systemImage: "checkmark.shield")
+                        .foregroundStyle(Palette.mint)
+                } else {
+                    ForEach(gateReasons, id: \.self) { reason in
+                        Label(reason, systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Historical replay never counts toward forward paper days or trades.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DeskCard {
+                Text("Latest historical replay").font(.title3.weight(.semibold))
+                if let value = number(backend.paper, "ending_equity") {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("Paper ending equity").foregroundStyle(.secondary)
+                            Text(dollars(value)).font(.title.weight(.medium)).monospacedDigit()
+                        }
+                        Spacer()
+                        VStack(alignment: .leading) {
+                            Text("SPY buy and hold").foregroundStyle(.secondary)
+                            Text(dollars(number(object(object(backend.paper, "benchmark"), "SPY"), "ending_equity")))
+                                .font(.title.weight(.medium)).monospacedDigit()
+                        }
+                    }
+                    if flag(backend.paper, "underperformed_spy") {
+                        Label("The paper agent underperformed buying and holding SPY.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Palette.orange)
+                    }
+                } else {
+                    Text("Run the paper replay to compare its decisions with SPY and QQQ.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            DeskCard {
+                Text("Forward paper summary").font(.title3.weight(.semibold))
+                if let equity = number(backend.forwardSummary, "equity") {
+                    Text("Last mark \(text(backend.forwardSummary, "date")) · equity \(dollars(equity))")
+                    Text("Last session \(percent(number(backend.forwardSummary, "daily_return")))")
+                    Text("Recent five sessions: paper \(percent(number(backend.forwardSummary, "week_return"))) · SPY \(percent(number(backend.forwardSummary, "spy_week_return"))) · \(Int(number(backend.forwardSummary, "week_fills") ?? 0)) fills")
+                    if flag(backend.forwardSummary, "underperformed_spy_week") {
+                        Text("Paper trailed SPY over these sessions.").foregroundStyle(Palette.orange)
+                    }
+                } else {
+                    Text(text(backend.forwardSummary, "message"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("Every trade can lose money. The rules and controls limit exposure and record decisions. They do not guarantee a return.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func metric(_ label: String, _ value: String, _ icon: String) -> some View {
+        DeskCard {
+            Label(label, systemImage: icon).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 23, weight: .medium, design: .rounded)).monospacedDigit()
+        }
+    }
+
+    private var gateReasons: [String] { backend.gate["reasons"] as? [String] ?? ["Checking gate status"] }
+
+    private var paperPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Historical paper replay").font(.title3.weight(.semibold))
+                        Text("SPY and QQQ · dual momentum · isolated simulated balance")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Run replay") { confirmReplay = true }
+                        .buttonStyle(.borderedProminent).disabled(backend.busy)
+                }
+                Text("This replay uses adjusted prices, modeled spread and ATR slippage, limit orders, partial fills, and sell fee allowance. No queue position, latency, deep book, price improvement, or market impact is modeled.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("Paper profit does not prove this will make money live.")
+                    .font(.headline).foregroundStyle(Palette.orange)
+            }
+            if let ending = number(backend.paper, "ending_equity") {
+                HStack(spacing: 16) {
+                    metric("Ending equity", dollars(ending), "dollarsign.circle")
+                    metric("Max drawdown", percent(number(backend.paper, "max_drawdown")), "arrow.down.right")
+                    metric("Net Sharpe", (number(backend.paper, "sharpe") ?? 0).formatted(.number.precision(.fractionLength(2))), "chart.line.uptrend.xyaxis")
+                }
+                HStack(spacing: 16) {
+                    metric("Net Sortino", (number(backend.paper, "sortino") ?? 0).formatted(.number.precision(.fractionLength(2))), "chart.bar")
+                    metric("Win rate", percent(number(backend.paper, "win_rate")), "checkmark.circle")
+                    metric("Profit factor", (number(backend.paper, "profit_factor") ?? 0).formatted(.number.precision(.fractionLength(2))), "divide.circle")
+                }
+                if flag(backend.paper, "underperformed_spy") {
+                    DeskCard {
+                        Label("This paper run underperformed simply holding SPY over the same dates.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Palette.orange)
+                    }
+                }
+                paperCharts
+                paperFills
+            }
+            DeskCard {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("Alpaca forward paper account").font(.headline)
+                        Text("Broker paper marks and fills are tracked separately from the historical replay.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Sync paper account") { Task { await backend.syncPaper() } }
+                        .disabled(backend.busy)
+                }
+                Button("View full forward paper report") { Task { await backend.viewForwardReport() } }
+                    .disabled(backend.busy)
+            }
+            if !backend.forwardReport.isEmpty { forwardReportCard }
+        }
+    }
+
+    private var forwardReportCard: some View {
+        let metrics = object(backend.forwardReport, "metrics")
+        let marks = backend.forwardReport["marks"] as? [[String: Any]] ?? []
+        let fills = backend.forwardReport["fills"] as? [[String: Any]] ?? []
+        let initialEquity = number(marks.first ?? [:], "equity") ?? 0
+        let initialSPY = number(marks.first ?? [:], "spy_close") ?? 1
+        return DeskCard {
+            Text("Full forward paper report").font(.title3.weight(.semibold))
+            Text("\(marks.count) observed paper dates · \(fills.count) confirmed broker fills")
+            HStack(spacing: 22) {
+                Text("Paper return \(percent(number(metrics, "paper_return")))")
+                Text("SPY return \(percent(number(metrics, "spy_return")))")
+                Text("Net Sharpe \((number(metrics, "paper_sharpe") ?? 0).formatted(.number.precision(.fractionLength(2))))")
+                Text("Max drawdown \(percent(number(metrics, "paper_drawdown")))")
+            }.font(.callout.monospacedDigit())
+            if flag(backend.forwardReport, "underperformed_spy") {
+                Text("Forward paper underperformed SPY over these dates.")
+                    .foregroundStyle(Palette.orange)
+            }
+            Text(text(backend.forwardReport, "note"))
+                .font(.caption).foregroundStyle(.secondary)
+            if marks.count > 1 {
+                Chart {
+                    ForEach(Array(marks.enumerated()), id: \.offset) { index, mark in
+                        LineMark(x: .value("Session", index),
+                                 y: .value("Paper equity", number(mark, "equity") ?? 0))
+                            .foregroundStyle(Palette.mint)
+                        LineMark(x: .value("Session", index),
+                                 y: .value("SPY buy and hold", initialEquity *
+                                           (number(mark, "spy_close") ?? initialSPY) / initialSPY))
+                            .foregroundStyle(Palette.orange)
+                    }
+                }.frame(height: 180)
+            }
+            ForEach(Array(fills.enumerated()), id: \.offset) { _, fill in
+                Text("\(text(fill, "date")) · \(text(fill, "trade_type")) · broker order \(text(fill, "broker_order_id"))")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var ordersPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                Text("Order proposals").font(.title3.weight(.semibold))
+                Text("Selected account: \(text(backend.settings, "mode").uppercased()) · \(text(backend.settings, "broker").uppercased())")
+                    .foregroundStyle(text(backend.settings, "mode") == "paper" ? Palette.mint : Palette.orange)
+                Text("A proposal is not an order. Recheck its size, limit, stop and target before approving. A submitted order is not a fill.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if text(backend.settings, "broker") == "alpaca" {
+                    Button("Generate current ETF signal") { Task { await backend.proposeOrder() } }
+                        .buttonStyle(.borderedProminent).disabled(backend.busy)
+                    if text(backend.settings, "mode") == "live" {
+                        Button("Sync live account and order fills") { Task { await backend.syncLive() } }
+                            .disabled(backend.busy)
+                    }
+                    Text("Uses an Alpaca IEX quote, fresh daily history, account equity and the independent risk engine. Entries are only prepared during the US session after 9:45 a.m. Eastern.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if text(backend.settings, "broker") == "fidelity" {
+                    Button("Show manual Fidelity signal") { Task { await backend.loadFidelitySignal() } }
+                        .buttonStyle(.borderedProminent).disabled(backend.busy)
+                } else {
+                    Text("IBKR paper adapter requires a configured local Gateway. Order entry from this screen is not available yet.")
+                        .foregroundStyle(Palette.orange)
+                }
+            }
+            if !backend.fidelitySignal.isEmpty {
+                DeskCard {
+                    Text("Fidelity handoff · \(text(backend.fidelitySignal, "as_of"))")
+                        .font(.headline)
+                    Text(text(backend.fidelitySignal, "status"))
+                        .foregroundStyle(Palette.orange)
+                    Text("Target: \(fidelityTarget)")
+                    Text(text(backend.fidelitySignal, "reason"))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text(text(backend.fidelitySignal, "risk_note"))
+                        .font(.callout).foregroundStyle(Palette.orange)
+                    if flag(backend.fidelitySignal, "historical_only") {
+                        Text("This price history is stale. Refresh before using the signal.")
+                            .foregroundStyle(Palette.orange)
+                    }
+                    Text("Check your holdings and a current quote in Fidelity before placing any order yourself.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(Array(backend.orders.enumerated()), id: \.offset) { _, row in
+                let proposal = object(row, "proposal")
+                DeskCard {
+                    HStack {
+                        Text("\(text(proposal, "symbol")) · \(text(row, "mode").uppercased())")
+                            .font(.headline)
+                        Spacer()
+                        Text(text(row, "status")).foregroundStyle(Palette.orange)
+                    }
+                    Text("\(text(proposal, "strategy")) · signal \(text(proposal, "signal_date"))")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack(spacing: 20) {
+                        Text("Size \(Int(number(proposal, "units") ?? 0)) shares")
+                        Text("Limit \(dollars(number(proposal, "limit")))")
+                        Text("Stop \(dollars(number(proposal, "stop")))")
+                        Text("Target \(dollars(number(proposal, "target")))")
+                    }.font(.callout.monospacedDigit())
+                    Text(text(proposal, "sizing"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if text(row, "status") == "pending" {
+                        Text("Expires \(text(row, "expires_at"))")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Approve and send to Alpaca") {
+                            Task { await backend.approveOrder(text(row, "id")) }
+                        }.buttonStyle(.borderedProminent).disabled(backend.busy)
+                    }
+                    let response = object(row, "response")
+                    if !response.isEmpty {
+                        Text(text(response, "message")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var positionsPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                HStack {
+                    Text("Broker account snapshot").font(.title3.weight(.semibold))
+                    Spacer()
+                    Button("Refresh from selected broker") { Task { await backend.loadBrokerSnapshot() } }
+                        .disabled(backend.busy)
+                }
+                Text("This is a user-triggered read. Check your broker directly before making a trade decision.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !backend.brokerSnapshot.isEmpty {
+                let account = object(backend.brokerSnapshot, "account")
+                DeskCard {
+                    Text("\(text(backend.brokerSnapshot, "broker").uppercased()) · \(text(backend.brokerSnapshot, "mode").uppercased())")
+                        .font(.headline)
+                    if let equity = Double(text(account, "equity")) {
+                        Text("Equity \(dollars(equity))")
+                    }
+                    if let cash = Double(text(account, "cash")) {
+                        Text("Cash \(dollars(cash))")
+                    }
+                    if flag(account, "read_only") {
+                        Text("Read-only. Fidelity orders are always manual.")
+                            .foregroundStyle(Palette.orange)
+                    }
+                }
+                let positions = backend.brokerSnapshot["positions"] as? [[String: Any]] ?? []
+                DeskCard {
+                    Text("\(positions.count) position records").font(.headline)
+                    if positions.isEmpty { Text("No positions were returned.").foregroundStyle(.secondary) }
+                    ForEach(Array(positions.enumerated()), id: \.offset) { _, row in
+                        Divider()
+                        HStack {
+                            Text(text(row, "symbol", fallback: text(row, "contractDesc",
+                                 fallback: text(row, "account_id"))))
+                                .font(.callout.weight(.semibold))
+                            Spacer()
+                            Text("Qty \(text(row, "qty", fallback: text(row, "position")))")
+                            Text("Value \(text(row, "market_value", fallback: text(row, "mktValue")))")
+                        }.font(.callout)
+                    }
+                }
+            }
+        }
+    }
+
+    private var fidelityTarget: String {
+        let target = object(backend.fidelitySignal, "target")
+        if target.isEmpty { return "cash" }
+        return target.keys.sorted().map { symbol in
+            "\(symbol) \(percent(number(target, symbol)))"
+        }.joined(separator: ", ")
+    }
+
+    private var chartPoints: [ChartPoint] {
+        let rows = backend.paperDetail["equity_curve"] as? [[Any]] ?? []
+        var peak = 0.0
+        return rows.enumerated().compactMap { index, row in
+            guard row.count == 2, let date = row[0] as? String,
+                  let value = (row[1] as? NSNumber)?.doubleValue else { return nil }
+            peak = max(peak, value)
+            return ChartPoint(id: index, date: date, equity: value,
+                              drawdown: peak > 0 ? 1 - value / peak : 0)
+        }
+    }
+
+    private var paperCharts: some View {
+        DeskCard {
+            Text("Equity and drawdown").font(.headline)
+            Chart {
+                ForEach(chartPoints) { point in
+                    LineMark(x: .value("Session", point.id), y: .value("Agent", point.equity))
+                        .foregroundStyle(Palette.mint)
+                }
+                ForEach(comparisonPoints("SPY")) { point in
+                    LineMark(x: .value("Session", point.id), y: .value("SPY", point.equity))
+                        .foregroundStyle(Palette.orange)
+                }
+                ForEach(comparisonPoints("QQQ")) { point in
+                    LineMark(x: .value("Session", point.id), y: .value("QQQ", point.equity))
+                        .foregroundStyle(.blue)
+                }
+            }.frame(height: 220)
+            HStack(spacing: 18) {
+                Label("Agent", systemImage: "minus").foregroundStyle(Palette.mint)
+                Label("SPY", systemImage: "minus").foregroundStyle(Palette.orange)
+                Label("QQQ", systemImage: "minus").foregroundStyle(.blue)
+            }.font(.caption)
+            Chart(chartPoints) { point in
+                AreaMark(x: .value("Session", point.id), y: .value("Drawdown", point.drawdown))
+                    .foregroundStyle(Palette.orange.opacity(0.45))
+            }.frame(height: 110)
+        }
+    }
+
+    private func comparisonPoints(_ symbol: String) -> [ChartPoint] {
+        let curves = object(backend.paperDetail, "comparison_curves")
+        let rows = curves[symbol] as? [[Any]] ?? []
+        return rows.enumerated().compactMap { index, row in
+            guard row.count == 2, let day = row[0] as? String,
+                  let value = (row[1] as? NSNumber)?.doubleValue else { return nil }
+            return ChartPoint(id: index, date: day, equity: value, drawdown: 0)
+        }
+    }
+
+    private var paperFills: some View {
+        let fills = backend.paperDetail["fills"] as? [[String: Any]] ?? []
+        return DeskCard {
+            HStack {
+                Text("Trade journal").font(.headline)
+                Spacer()
+                Text("\(fills.count) fills").foregroundStyle(.secondary)
+            }
+            ForEach(Array(fills.suffix(30).reversed().enumerated()), id: \.offset) { _, fill in
+                Divider()
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(text(fill, "symbol")) · \(text(fill, "side").capitalized) · \(text(fill, "fill_date"))")
+                            .font(.callout.weight(.semibold))
+                        Text(text(fill, "signal")).font(.caption).foregroundStyle(.secondary)
+                        Text(text(fill, "sizing_reason")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("\((number(fill, "filled_units") ?? 0).formatted(.number.precision(.fractionLength(2)))) @ \(dollars(number(fill, "price")))")
+                        Text("Stop \(dollars(number(fill, "stop_loss"))) · Target \(dollars(number(fill, "target_price")))")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Slippage \(dollars(number(fill, "assumed_slippage"))) · fees \(dollars(number(fill, "regulatory_fee")))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var strategyPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("Fixed-period research").font(.title3.weight(.semibold))
+                        Text("Development through 2014, later evaluation from 2015, net of modeled costs.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Refresh free data") { Task { await backend.runResearch() } }
+                        .disabled(backend.busy)
+                }
+                Text("Stocks use a surviving-company list. Quality lacks dated historical fundamentals. Those rules remain blocked from paper despite any attractive retrospective returns.")
+                    .font(.callout).foregroundStyle(Palette.orange)
+            }
+            ForEach(["dual_momentum", "cross_sectional_momentum", "quality_profitability",
+                     "etf_trend", "etf_mean_reversion"], id: \.self) { name in
+                let item = object(object(backend.research, "results"), name)
+                let later = object(item, "test")
+                DeskCard {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(name.replacingOccurrences(of: "_", with: " ").capitalized)
+                                .font(.headline)
+                            Text(text(item, "reason")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("Paper", isOn: setting("strategies." + name,
+                            in: object(backend.settings, "strategies"), key: name))
+                            .toggleStyle(.switch).disabled(!flag(item, "paper_enabled"))
+                    }
+                    if later.isEmpty {
+                        Text("No valid historical test is available.")
+                            .foregroundStyle(Palette.orange)
+                    } else {
+                        HStack(spacing: 25) {
+                            Text("Return \(percent(number(later, "total_return")))")
+                            Text("CAGR \(percent(number(later, "cagr")))")
+                            Text("Sharpe \((number(later, "sharpe") ?? 0).formatted(.number.precision(.fractionLength(2))))")
+                            Text("Sortino \((number(later, "sortino") ?? 0).formatted(.number.precision(.fractionLength(2))))")
+                            Text("Max drawdown \(percent(number(later, "max_drawdown")))")
+                        }.font(.callout.monospacedDigit())
+                        HStack(spacing: 25) {
+                            Text("Win rate \(percent(number(later, "win_rate")))")
+                            Text("Profit factor \((number(later, "profit_factor") ?? 0).formatted(.number.precision(.fractionLength(2))))")
+                            Text("Trades \(Int(number(later, "trades") ?? 0))")
+                            Text("Average hold \((number(later, "average_holding_sessions") ?? 0).formatted(.number.precision(.fractionLength(1)))) sessions")
+                        }.font(.callout.monospacedDigit())
+                        let stress = object(item, "stress")
+                        Text("Calendar stress returns: 2008 \(percent(number(stress, "2008"))) · 2020 \(percent(number(stress, "2020"))) · 2022 \(percent(number(stress, "2022")))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var riskPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if flag(backend.riskStatus, "halted") {
+                DeskCard {
+                    Label("All new paper and live entries are halted", systemImage: "hand.raised.fill")
+                        .font(.headline).foregroundStyle(Palette.orange)
+                    Text(text(backend.riskStatus, "reason"))
+                    Text("Check your actual broker positions and protective orders. A stop can fill beyond its price after a gap.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("I reviewed the account — re-enable entries") {
+                        Task { await backend.resumeAfterReview() }
+                    }.disabled(backend.busy)
+                }
+            }
+            DeskCard {
+                Text("Trading modes").font(.title3.weight(.semibold))
+                HStack {
+                    Text("Account mode")
+                    Spacer()
+                    Picker("Account mode", selection: choice("mode", values: ["paper", "live"])) {
+                        Text("Paper").tag("paper")
+                        Text("Live").tag("live")
+                    }.frame(width: 170)
+                }
+                HStack {
+                    Text("Direction")
+                    Spacer()
+                    Picker("Direction", selection: choice("direction", values: ["long_only", "long_short"])) {
+                        Text("Long only").tag("long_only")
+                        Text("Long and short").tag("long_short")
+                    }.frame(width: 170)
+                }
+                ForEach(["stocks", "etfs", "options"], id: \.self) { name in
+                    Toggle(name.uppercased(), isOn: setting("assets." + name,
+                           in: object(backend.settings, "assets"), key: name))
+                }
+                Text("Options and short positions require a validated paper strategy and a known maximum loss before an order can be proposed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DeskCard {
+                Text("Approval by trade type").font(.title3.weight(.semibold))
+                ForEach(["stocks", "etfs", "options", "short_stock"], id: \.self) { kind in
+                    HStack {
+                        Text(kind.replacingOccurrences(of: "_", with: " ").capitalized)
+                            .frame(width: 125, alignment: .leading)
+                        Text("Paper")
+                        Picker("Paper \(kind)", selection: nestedChoice("paper_approval", kind)) {
+                            Text("Manual").tag("manual")
+                            Text("Auto").tag("auto")
+                        }.frame(width: 120)
+                        Spacer()
+                        Text("Live")
+                        Picker("Live \(kind)", selection: nestedChoice("live_approval", kind)) {
+                            Text("Manual").tag("manual")
+                            Text("Auto").tag("auto")
+                        }.frame(width: 120)
+                    }
+                }
+                Text("Live auto-execution remains locked until 30 distinct live manual trading days in that type without a risk breach.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DeskCard {
+                Text("Risk limits").font(.title3.weight(.semibold))
+                let risk = object(backend.settings, "risk")
+                HStack(spacing: 28) {
+                    Text("Per trade  \(percent(number(risk, "risk_per_trade")))")
+                    Text("Daily loss  \(percent(number(risk, "daily_loss_limit")))")
+                    Text("Drawdown stop  \(percent(number(risk, "drawdown_limit")))")
+                }
+                HStack(spacing: 28) {
+                    Text("Single position  \(percent(number(risk, "max_position")))")
+                    Text("Open positions  \(Int(number(risk, "max_open_positions") ?? 0))")
+                    Text("Options allocation  \(percent(number(risk, "max_options_allocation")))")
+                }
+                riskSlider("Drawdown kill switch", key: "drawdown_limit", range: 0.02...0.30, step: 0.01)
+                riskSlider("Single position limit", key: "max_position", range: 0.01...0.50, step: 0.01)
+                riskSlider("Risk per trade", key: "risk_per_trade", range: 0.001...0.01, step: 0.001)
+                riskSlider("Daily loss cap", key: "daily_loss_limit", range: 0.005...0.02, step: 0.005)
+                riskSlider("Options allocation", key: "max_options_allocation", range: 0.05...0.50, step: 0.05)
+                riskSlider("Maximum net short", key: "max_net_short", range: 0.05...0.20, step: 0.05)
+                Stepper("Maximum open positions  \(Int(number(risk, "max_open_positions") ?? 5))",
+                        value: Binding(get: { Int(number(risk, "max_open_positions") ?? 5) },
+                                       set: { value in Task { await backend.update("risk.max_open_positions", value) } }),
+                        in: 1...20)
+                Toggle("Enable shorts", isOn: setting("risk.shorts_enabled", in: risk, key: "shorts_enabled"))
+                Toggle("Enable ETF leverage up to 2x", isOn: setting("risk.leverage_enabled", in: risk, key: "leverage_enabled"))
+                Text("Every entry needs a 1.5–2.5 ATR stop. The kill switch blocks new entries until reviewed. Existing protective stops remain active.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DeskCard {
+                Text("Live capital and warning").font(.title3.weight(.semibold))
+                HStack {
+                    TextField("Live capital in USD", text: $liveCapital)
+                    TextField("Maximum acceptable loss in USD", text: $maxLoss)
+                    Button("Save amounts") {
+                        if let capital = Double(liveCapital), let loss = Double(maxLoss) {
+                            Task {
+                                await backend.update("live_capital", capital)
+                                await backend.update("max_acceptable_loss", loss)
+                            }
+                        }
+                    }
+                }.textFieldStyle(.roundedBorder)
+                Text("No live capital is assumed. Setting amounts does not place orders or enable live mode.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("I have read that every live trade can lose money", isOn:
+                       setting("warning_read", in: backend.settings, key: "warning_read"))
+                Toggle("I reviewed the full forward paper report", isOn:
+                       setting("paper_report_seen", in: backend.settings, key: "paper_report_seen"))
+                Toggle("Override paper performance after review", isOn:
+                       setting("performance_override", in: backend.settings, key: "performance_override"))
+                Toggle("Enable live trading when the gate allows it", isOn:
+                       setting("live_enabled_by_user", in: backend.settings, key: "live_enabled_by_user"))
+            }
+        }
+    }
+
+    private func riskSlider(_ label: String, key: String,
+                            range: ClosedRange<Double>, step: Double) -> some View {
+        let risk = object(backend.settings, "risk")
+        return HStack {
+            Text(label).frame(width: 180, alignment: .leading)
+            Slider(value: Binding(get: { number(risk, key) ?? range.lowerBound },
+                                  set: { value in Task { await backend.update("risk." + key, value) } }),
+                   in: range, step: step)
+            Text(percent(number(risk, key))).frame(width: 55, alignment: .trailing)
+                .monospacedDigit()
+        }
+    }
+
+    private func setting(_ path: String, in dictionary: [String: Any], key: String) -> Binding<Bool> {
+        Binding(get: { flag(dictionary, key) }, set: { value in
+            Task { await backend.update(path, value) }
+        })
+    }
+
+    private func choice(_ path: String, values: [String]) -> Binding<String> {
+        Binding(get: { text(backend.settings, path) }, set: { value in
+            if values.contains(value) { Task { await backend.update(path, value) } }
+        })
+    }
+
+    private func nestedChoice(_ parent: String, _ key: String) -> Binding<String> {
+        Binding(get: { text(object(backend.settings, parent), key) }, set: { value in
+            Task { await backend.update(parent + "." + key, value) }
+        })
+    }
+
+    private var brokersPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                Text("Broker selection").font(.title3.weight(.semibold))
+                Picker("Broker", selection: choice("broker", values: ["alpaca", "ibkr", "fidelity"])) {
+                    Text("Alpaca").tag("alpaca")
+                    Text("IBKR paper").tag("ibkr")
+                    Text("Fidelity manual").tag("fidelity")
+                }.pickerStyle(.segmented)
+                Text("Alpaca uses separate paper and live API keys. Fidelity signals are manual and the agent did not place them.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            DeskCard {
+                Text("Alpaca API keys").font(.headline)
+                Text("Enter keys from your Alpaca dashboard. They are stored in macOS Keychain and never written to the project or logs.")
+                    .font(.callout).foregroundStyle(.secondary)
+                KeychainEditor(service: "GrowthDesk.AlpacaPaper.Key", label: "Paper key ID")
+                KeychainEditor(service: "GrowthDesk.AlpacaPaper.Secret", label: "Paper secret")
+                KeychainEditor(service: "GrowthDesk.AlpacaLive.Key", label: "Live key ID")
+                KeychainEditor(service: "GrowthDesk.AlpacaLive.Secret", label: "Live secret")
+            }
+            DeskCard {
+                Text("Fidelity through SnapTrade Personal").font(.headline)
+                Text("Read-only account data uses the user-authorized SnapTrade connection. Enter Fidelity credentials only in the approved connection flow, never in this app. Orders are placed by you at Fidelity.")
+                    .font(.callout).foregroundStyle(.secondary)
+                KeychainEditor(service: "GrowthDesk.SnapTrade.ClientId", label: "Personal client ID")
+                KeychainEditor(service: "GrowthDesk.SnapTrade.ConsumerKey", label: "Personal consumer key")
+                HStack {
+                    Button("Open approved connection portal") {
+                        Task { if let url = await backend.connectFidelity() { NSWorkspace.shared.open(url) } }
+                    }
+                    Button("Read account") { Task { await backend.loadFidelity() } }
+                }
+                if !backend.fidelity.isEmpty {
+                    Text("Connected investment accounts  \((backend.fidelity["accounts"] as? [Any] ?? []).count)")
+                }
+            }
+            DeskCard {
+                Text("IBKR paper").font(.headline)
+                Text("An authenticated IBKR Client Portal Gateway on this Mac can be used for paper orders. The Gateway’s certificate must be trusted. Live IBKR execution is locked in this build.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    TextField("Paper account DU number", text: $ibkrAccount)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Save paper account") {
+                        Task { await backend.update("ibkr_paper_account_id", ibkrAccount) }
+                    }.disabled(ibkrAccount.isEmpty)
+                }
+                Text("IBKR positions can be read on the Positions page after the local Gateway is authenticated.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var journalPage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                Text("Decision audit").font(.title3.weight(.semibold))
+                Text("Toggle changes, rejected settings, research runs, broker syncs, and service errors are recorded locally with timestamps.")
+                    .foregroundStyle(.secondary)
+                Button("Export settings audit CSV") {
+                    Task { await exportCSV(path: "/events.csv", name: "growthdesk-audit.csv") }
+                }
+                Button("Export broker request audit CSV") {
+                    Task { await exportCSV(path: "/broker/events.csv", name: "growthdesk-broker-audit.csv") }
+                }
+            }
+            DeskCard {
+                Text("Paper fill history").font(.title3.weight(.semibold))
+                Text("Each simulated fill records the strategy, signal, size, stop, target, slippage allowance, fees, and outcome.")
+                    .foregroundStyle(.secondary)
+                Button("Export paper audit CSV") {
+                    Task { await exportCSV(path: "/paper/events.csv", name: "growthdesk-paper-audit.csv") }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func exportCSV(path: String, name: String) async {
+        do {
+            let csv = try await backend.exportCSV(path)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = name
+            if panel.runModal() == .OK, let url = panel.url {
+                try csv.write(to: url, atomically: true, encoding: .utf8)
+                backend.message = "Exported \(name)"
+            }
+        } catch { backend.message = error.localizedDescription }
+    }
+
+    private var guidePage: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(["USER_GUIDE", "STRATEGIES", "RISK", "TROUBLESHOOTING"], id: \.self) { name in
+                DeskCard {
+                    Text(name.replacingOccurrences(of: "_", with: " ").capitalized)
+                        .font(.title3.weight(.semibold))
+                    let markdown = guideText(name)
+                    if let rendered = try? AttributedString(markdown: markdown) {
+                        Text(rendered).textSelection(.enabled)
+                    } else {
+                        Text(markdown).textSelection(.enabled)
+                    }
+                }
+            }
+        }
+    }
+
+    private func guideText(_ name: String) -> String {
+        let packaged = Bundle.main.resourceURL?.appendingPathComponent("docs/\(name).md")
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/\(name).md")
+        return (try? String(contentsOf: packaged ?? source, encoding: .utf8))
+            ?? (try? String(contentsOf: source, encoding: .utf8))
+            ?? "This guide was not bundled. Rebuild the app with Scripts/build-macos.sh."
+    }
+}
+
+private struct KeychainEditor: View {
+    let service: String
+    let label: String
+    @State private var secret = ""
+    @State private var feedback = ""
+
+    var body: some View {
+        HStack {
+            SecureField(label, text: $secret)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(label)
+            Button("Save") {
+                do {
+                    try KeychainVault.save(service: service, value: secret)
+                    secret = ""
+                    feedback = "Saved in Keychain"
+                } catch { feedback = error.localizedDescription }
+            }.disabled(secret.isEmpty)
+            if !feedback.isEmpty { Text(feedback).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private enum KeychainVault {
+    static func save(service: String, value: String) throws {
+        guard !value.isEmpty else { throw BackendProblem("Enter a key before saving") }
+        let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                  kSecAttrAccount as String: "GrowthDesk",
+                                  kSecAttrService as String: service]
+        let update = [kSecValueData as String: Data(value.utf8)] as CFDictionary
+        let existing = SecItemUpdate(key as CFDictionary, update)
+        if existing == errSecSuccess { return }
+        guard existing == errSecItemNotFound else {
+            throw BackendProblem("Keychain could not update this API key")
+        }
+        var item = key
+        item[kSecValueData as String] = Data(value.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw BackendProblem("Keychain could not save this API key") }
+    }
+}

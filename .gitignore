@@ -1,0 +1,12 @@
+.runtime/
+.build/
+.release-build/
+dist/*.app/
+dist/*.zip
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+
