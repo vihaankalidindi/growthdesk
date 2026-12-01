@@ -171,6 +171,10 @@ class Service:
             reasons = self.settings.gate_status()["reasons"]
             if reasons:
                 raise ValueError("Live gate locked: " + " ".join(reasons))
+        new_york = datetime.now(ZoneInfo("America/New_York"))
+        minute = new_york.hour * 60 + new_york.minute - (9 * 60 + 30)
+        if new_york.weekday() > 4 or minute < 15 or minute >= 390:
+            raise ValueError("New entries require an open US trading session after 9:45 a.m. Eastern")
         histories = load_universe(self.market, ["SPY", "QQQ"])
         from .data import align
         dates, bars = align(histories)
@@ -182,10 +186,6 @@ class Service:
         if not target:
             raise ValueError("Dual momentum currently targets cash; no entry is proposed")
         symbol = next(iter(target))
-        new_york = datetime.now(ZoneInfo("America/New_York"))
-        minute = new_york.hour * 60 + new_york.minute - (9 * 60 + 30)
-        if new_york.weekday() > 4 or minute < 15 or minute >= 390:
-            raise ValueError("New entries require an open US trading session after 9:45 a.m. Eastern")
         adapter = AlpacaAdapter(paper=mode == "paper", audit=self.audit)
         quote_payload = adapter.latest_iex_quote(symbol)
         quote = quote_payload.get("quote") or {}
@@ -455,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"error": str(error)})
         except Exception as error:
             self.service.settings.log("service_error", type(error).__name__, {"route": path})
-            self._send(503, {"error": "Local service could not complete the request; check its connection and logs"})
+            self._send(503, {"error": f"Local service failed ({type(error).__name__}); check Journal diagnostics"})
 
     def do_GET(self):
         self._dispatch("GET")

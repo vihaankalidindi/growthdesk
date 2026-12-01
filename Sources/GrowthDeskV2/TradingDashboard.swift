@@ -327,6 +327,11 @@ struct TradingDashboard: View {
                     }
                     Text("Uses an Alpaca IEX quote, fresh daily history, account equity and the independent risk engine. Entries are only prepared during the US session after 9:45 a.m. Eastern.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if !backend.orderNotice.isEmpty {
+                        Label(backend.orderNotice, systemImage: backend.orderNoticeIsError ? "exclamationmark.triangle.fill" : "info.circle")
+                            .font(.callout)
+                            .foregroundStyle(backend.orderNoticeIsError ? Palette.orange : Palette.mint)
+                    }
                 } else if text(backend.settings, "broker") == "fidelity" {
                     Button("Show manual Fidelity signal") { Task { await backend.loadFidelitySignal() } }
                         .buttonStyle(.borderedProminent).disabled(backend.busy)

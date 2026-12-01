@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import json
 import sqlite3
@@ -83,8 +84,15 @@ def fetch_yahoo(symbol: str, start: int = 946684800) -> list[Bar]:
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
            f"?period1={start}&period2={end}&interval=1d&events=div%2Csplits&includeAdjustedClose=true")
     request = Request(url, headers={"User-Agent": "Mozilla/5.0 GrowthDesk/0.1"})
-    with urlopen(request, timeout=20) as response:
-        payload = json.load(response)
+    try:
+        with urlopen(request, timeout=20) as response:
+            payload = json.load(response)
+    except HTTPError as error:
+        code = error.code
+        error.close()
+        raise ValueError(f"Yahoo history for {symbol} returned HTTP {code}; refresh free data later") from None
+    except (URLError, TimeoutError):
+        raise ValueError(f"Yahoo history for {symbol} is unavailable; check your connection and retry") from None
     item = (payload.get("chart", {}).get("result") or [None])[0]
     if not item or item.get("meta", {}).get("symbol", "").upper() != symbol:
         raise ValueError(f"Yahoo did not return daily history for {symbol}")

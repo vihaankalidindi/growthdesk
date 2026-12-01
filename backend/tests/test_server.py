@@ -2,6 +2,7 @@ import json
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 from pathlib import Path
 from urllib.error import HTTPError
@@ -12,6 +13,25 @@ from growthdesk.risk import RiskDecision
 
 
 class ServerTests(unittest.TestCase):
+    def test_closed_session_blocks_before_loading_prices(self):
+        class AfterHours(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, 1, 17, 0, tzinfo=tz)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            try:
+                service.settings.paper_admitted.add("dual_momentum")
+                with patch("growthdesk.server.datetime", AfterHours), \
+                     patch("growthdesk.server.load_universe") as histories:
+                    with self.assertRaisesRegex(ValueError, "open US trading session"):
+                        service.propose_alpaca_order()
+                    histories.assert_not_called()
+            finally:
+                service.close()
+
     def test_order_approval_is_single_use_and_rechecks_risk(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

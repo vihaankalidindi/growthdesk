@@ -16,6 +16,8 @@ final class AppBackend: ObservableObject {
     @Published var forwardSummary: [String: Any] = [:]
     @Published var forwardReport: [String: Any] = [:]
     @Published var message = "Starting local service…"
+    @Published var orderNotice = ""
+    @Published var orderNoticeIsError = false
     @Published var busy = false
     @Published var connected = false
 
@@ -202,19 +204,37 @@ final class AppBackend: ObservableObject {
 
     @MainActor
     func proposeOrder() async {
-        await perform {
+        busy = true
+        orderNoticeIsError = false
+        orderNotice = "Checking the trading window, market data, broker account, and risk limits…"
+        defer { busy = false }
+        do {
             let result = try await request("/orders/propose", method: "POST", body: [:])
             orders = try await orderList()
-            message = text(result, "status", fallback: "Order proposal prepared")
+            orderNotice = text(result, "status", fallback: "Order proposal prepared")
+            message = orderNotice
+        } catch {
+            orderNoticeIsError = true
+            orderNotice = error.localizedDescription
+            message = orderNotice
         }
     }
 
     @MainActor
     func approveOrder(_ id: String) async {
-        await perform {
+        busy = true
+        orderNoticeIsError = false
+        orderNotice = "Checking the proposal again before sending it to Alpaca…"
+        defer { busy = false }
+        do {
             let result = try await request("/orders/approve", method: "POST", body: ["id": id])
             orders = try await orderList()
-            message = text(result, "status", fallback: "Broker order submitted")
+            orderNotice = text(result, "status", fallback: "Broker order submitted")
+            message = orderNotice
+        } catch {
+            orderNoticeIsError = true
+            orderNotice = error.localizedDescription
+            message = orderNotice
         }
     }
 
