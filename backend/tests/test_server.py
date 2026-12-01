@@ -127,6 +127,14 @@ class ServerTests(unittest.TestCase):
                 request = Request(base + "/settings", headers={"Authorization": "Bearer " + "x" * 40})
                 settings = json.load(urlopen(request))
                 self.assertEqual(settings["mode"], "paper")
+                feed_request = Request(base + "/feeds", headers={"Authorization": "Bearer " + "x" * 40})
+                self.assertEqual(len(json.load(urlopen(feed_request))["sources"]), 10)
+                prepare_request = Request(base + "/ollama/prepare", method="POST",
+                                          headers={"Authorization": "Bearer " + "x" * 40,
+                                                   "Content-Type": "application/json"},
+                                          data=json.dumps({"sections": ["results"]}).encode())
+                preview = json.load(urlopen(prepare_request))
+                self.assertIn("results", preview["preview"])
                 request = Request(base + "/settings", method="POST",
                                   headers={"Authorization": "Bearer " + "x" * 40,
                                            "Content-Type": "application/json"},

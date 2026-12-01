@@ -12,6 +12,7 @@ import json
 import sqlite3
 from threading import RLock
 from .gate import GateEvidence, TRADE_TYPES, auto_gate, live_gate
+from .feeds import SOURCE_BY_ID
 from .risk import RiskConfig, RiskState
 
 VALIDATED_PAPER = {"dual_momentum", "etf_trend"}
@@ -31,6 +32,7 @@ def defaults() -> dict:
         "live_capital": None, "max_acceptable_loss": None,
         "warning_read": False, "paper_report_seen": False,
         "performance_override": False, "live_enabled_by_user": False,
+        "ai_sources": [], "ai_auto_refresh": True,
     }
 
 
@@ -89,7 +91,10 @@ class SettingsStore:
 
     def get(self) -> dict:
         with self.lock:
-            return json.loads(self.db.execute("SELECT value_json FROM configuration WHERE id=1").fetchone()[0])
+            config = json.loads(self.db.execute("SELECT value_json FROM configuration WHERE id=1").fetchone()[0])
+            config.setdefault("ai_sources", [])
+            config.setdefault("ai_auto_refresh", True)
+            return config
 
     def log(self, kind: str, reason: str, payload: dict) -> None:
         with self.lock, self.db:
@@ -188,7 +193,8 @@ class SettingsStore:
             parts = path.split(".")
             direct = {"mode", "broker", "direction", "ibkr_paper_account_id",
                       "live_capital", "max_acceptable_loss",
-                      "warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user"}
+                      "warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user",
+                      "ai_sources", "ai_auto_refresh"}
             map_keys = {"assets", "strategies", "paper_approval", "live_approval", "risk"}
             valid = (len(parts) == 1 and parts[0] in direct) or (
                 len(parts) == 2 and parts[0] in map_keys and parts[1] in config[parts[0]])
@@ -198,9 +204,14 @@ class SettingsStore:
             if path in ("live_capital", "max_acceptable_loss"):
                 if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value <= 0):
                     return self._reject(path, "Enter a positive amount", config)
-            elif path in ("warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user"):
+            elif path in ("warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user", "ai_auto_refresh"):
                 if not isinstance(value, bool):
                     return self._reject(path, "Expected on or off", config)
+            elif path == "ai_sources":
+                if (not isinstance(value, list) or len(value) > 10 or
+                    any(not isinstance(item, str) or item not in SOURCE_BY_ID for item in value) or
+                    len(set(value)) != len(value)):
+                    return self._reject(path, "Choose unique sources from the ten approved feeds", config)
             elif parts[0] in ("assets", "strategies") and not isinstance(value, bool):
                 return self._reject(path, "Expected on or off", config)
             elif parts[0] in ("paper_approval", "live_approval") and value not in ("manual", "auto"):

@@ -16,6 +16,8 @@ Only long ETF dual momentum can currently generate an Alpaca entry order. Its br
 
 The Overview shows data date, forward paper days and fills, live gate reasons, a recent five-session paper summary, and the historical paper result beside SPY. Paper is colored green and live orange. The Paper page shows the simulated equity curve, drawdown, fills, costs, and SPY/QQQ comparisons. Positions reads the selected broker on demand; IBKR requires an authenticated local Gateway and a DU paper account ID. The Orders page distinguishes pending proposals, broker-accepted orders, fills, and uncertain status. Export local audit and paper histories from Journal.
 
+Local AI offers a historical scenario comparison and optional explanations from an Ollama model installed on your Mac. It cannot place orders or choose an executable trade. The ten public feeds are disabled until you enable them. You can turn on automatic checks for selected feeds while the app is open. Results and headlines reach Ollama only after you select sections, preview the exact data, and confirm one question. [Local AI setup and source list](LOCAL_AI.md) explains the limits.
+
 Paper profit does not prove this will make money live. The simulator assumes no market impact or price improvement and does not know queue position, deep-book fills, or real network latency. Alpaca paper itself does not simulate dividends; the historical simulator includes distributions through adjusted prices.
 
 ## Fidelity
@@ -30,4 +32,4 @@ Before acknowledging the full paper report, open it from Paper trading. The app 
 
 ## Data and privacy
 
-The backend listens on localhost and requires the app's random bearer token. SQLite reports and audits stay on your Mac. API keys stay in Keychain. Data leaves only when you choose a refresh, a broker sync, a SnapTrade read, or an order submission. No Fidelity password is entered in the app. The only extra software for Fidelity reads is the optional maintained `snaptrade-python-sdk` package; the core app and research engine use no paid data subscription.
+The backend listens on localhost and requires the app's random bearer token. SQLite reports and audits stay on your Mac. API keys stay in Keychain. Market data leaves only when you choose a refresh, enable automatic checks for selected public feeds, sync a broker, read SnapTrade, or submit an order. A local Ollama question carries the question you typed and only a one-time snapshot you explicitly preview and approve. No Fidelity password is entered in the app. The only extra software for Fidelity reads is the optional maintained `snaptrade-python-sdk` package; the core app and research engine use no paid data subscription.

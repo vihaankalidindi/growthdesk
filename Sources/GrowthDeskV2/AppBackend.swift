@@ -15,6 +15,14 @@ final class AppBackend: ObservableObject {
     @Published var brokerSnapshot: [String: Any] = [:]
     @Published var forwardSummary: [String: Any] = [:]
     @Published var forwardReport: [String: Any] = [:]
+    @Published var ollamaStatus: [String: Any] = [:]
+    @Published var ollamaResult: [String: Any] = [:]
+    @Published var ollamaPrepared: [String: Any] = [:]
+    @Published var feedStatus: [String: Any] = [:]
+    @Published var scenario: [String: Any] = [:]
+    @Published var localAINotice = ""
+    @Published var ollamaNotice = ""
+    @Published var ollamaBusy = false
     @Published var message = "Starting local service…"
     @Published var orderNotice = ""
     @Published var orderNoticeIsError = false
@@ -251,6 +259,160 @@ final class AppBackend: ObservableObject {
         await perform {
             brokerSnapshot = try await request("/broker/snapshot", method: "POST", body: [:])
             message = "Broker account snapshot loaded"
+        }
+    }
+
+    @MainActor
+    func checkOllama() async {
+        ollamaNotice = "Checking local Ollama…"
+        do {
+            ollamaStatus = try await request("/ollama/status")
+            ollamaNotice = text(ollamaStatus, "message")
+        } catch {
+            ollamaStatus = [:]
+            ollamaNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func loadLocalAI() async {
+        do {
+            feedStatus = try await request("/feeds")
+            scenario = try await request("/scenario")
+        } catch {
+            localAINotice = error.localizedDescription
+        }
+        await checkOllama()
+    }
+
+    @MainActor
+    func loadFeeds() async {
+        do {
+            feedStatus = try await request("/feeds")
+        } catch {
+            localAINotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func setFeedSources(_ sources: [String]) async {
+        do {
+            let response = try await request("/settings", method: "POST",
+                                             body: ["path": "ai_sources", "value": sources])
+            settings = object(response, "settings")
+            feedStatus = try await request("/feeds")
+            ollamaPrepared = [:]
+            localAINotice = text(response, "reason")
+        } catch {
+            localAINotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func setFeedAutoRefresh(_ enabled: Bool) async {
+        do {
+            let response = try await request("/settings", method: "POST",
+                                             body: ["path": "ai_auto_refresh", "value": enabled])
+            settings = object(response, "settings")
+            feedStatus = try await request("/feeds")
+            localAINotice = text(response, "reason")
+        } catch {
+            localAINotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func refreshFeeds() async {
+        localAINotice = "Checking selected official feeds…"
+        do {
+            feedStatus = try await request("/feeds/refresh", method: "POST", body: [:])
+            ollamaPrepared = [:]
+            localAINotice = "Selected feeds checked. Individual source errors appear below."
+        } catch {
+            localAINotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func runScenario(_ symbol: String) async {
+        localAINotice = "Loading history and running 500 local scenarios…"
+        do {
+            scenario = try await request("/scenario/run", method: "POST", body: ["symbol": symbol])
+            ollamaPrepared = [:]
+            localAINotice = "Historical scenarios finished. No trade was proposed or placed."
+        } catch {
+            localAINotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func prepareOllamaShare(_ sections: [String]) async {
+        ollamaPrepared = [:]
+        do {
+            ollamaPrepared = try await request("/ollama/prepare", method: "POST",
+                                                body: ["sections": sections])
+            ollamaNotice = "Review the exact snapshot below. Nothing has been sent to Ollama."
+        } catch {
+            ollamaNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func configureOllamaLocalOnly() async {
+        do {
+            let response = try await request("/ollama/configure-local-only", method: "POST", body: [:])
+            ollamaNotice = text(response, "message")
+        } catch {
+            ollamaNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func askOllama(model: String, question: String, shareID: String? = nil) async {
+        ollamaBusy = true
+        ollamaResult = [:]
+        ollamaNotice = "The local model is answering…"
+        defer { ollamaBusy = false }
+        do {
+            var body: [String: Any] = ["model": model, "question": question]
+            if let shareID { body["share_id"] = shareID }
+            let started = try await request("/ollama/ask", method: "POST", body: body)
+            ollamaPrepared = [:]
+            let id = text(started, "id")
+            for _ in 0..<120 {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                let result = try await request("/ollama/result")
+                guard text(result, "id") == id else { continue }
+                ollamaResult = result
+                switch text(result, "status") {
+                case "done":
+                    ollamaNotice = "Answered by \(model) on this Mac"
+                    return
+                case "error":
+                    ollamaNotice = text(result, "error", fallback: "The local model could not answer")
+                    return
+                default: break
+                }
+            }
+            ollamaNotice = "The model is still working. Use Check answer to see the result."
+        } catch {
+            ollamaNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func checkOllamaAnswer() async {
+        do {
+            ollamaResult = try await request("/ollama/result")
+            if text(ollamaResult, "status") == "error" {
+                ollamaNotice = text(ollamaResult, "error")
+            } else if text(ollamaResult, "status") == "working" {
+                ollamaNotice = "The local model is still answering…"
+            } else if text(ollamaResult, "status") == "done" {
+                ollamaNotice = "Local model answer ready"
+            }
+        } catch {
+            ollamaNotice = error.localizedDescription
         }
     }
 

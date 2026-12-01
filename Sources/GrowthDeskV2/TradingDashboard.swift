@@ -12,6 +12,7 @@ private enum DeskPage: String, CaseIterable {
     case risk = "Risk & controls"
     case brokers = "Brokers"
     case journal = "Journal"
+    case localAI = "Local AI"
     case guide = "Guide"
 
     var icon: String {
@@ -24,6 +25,7 @@ private enum DeskPage: String, CaseIterable {
         case .risk: "shield.lefthalf.filled"
         case .brokers: "building.columns"
         case .journal: "list.bullet.rectangle"
+        case .localAI: "cpu"
         case .guide: "book.closed"
         }
     }
@@ -108,6 +110,7 @@ struct TradingDashboard: View {
                         case .risk: riskPage
                         case .brokers: brokersPage
                         case .journal: journalPage
+                        case .localAI: LocalAIView(backend: backend)
                         case .guide: guidePage
                         }
                     }
@@ -830,7 +833,7 @@ struct TradingDashboard: View {
 
     private var guidePage: some View {
         VStack(alignment: .leading, spacing: 18) {
-            ForEach(["USER_GUIDE", "STRATEGIES", "RISK", "TROUBLESHOOTING"], id: \.self) { name in
+            ForEach(["USER_GUIDE", "STRATEGIES", "LOCAL_AI", "RISK", "TROUBLESHOOTING"], id: \.self) { name in
                 DeskCard {
                     Text(name.replacingOccurrences(of: "_", with: " ").capitalized)
                         .font(.title3.weight(.semibold))

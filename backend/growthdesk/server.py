@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import csv
 import io
-from threading import RLock
+from threading import Event, RLock, Thread
 from zoneinfo import ZoneInfo
 from uuid import uuid4
 from statistics import mean
@@ -21,7 +21,10 @@ from .brokers import AlpacaAdapter, BrokerAudit, BrokerError, FidelityReadOnlyAd
 from .data import MarketStore, app_data_dir, load_universe
 from .paper import PaperJournal
 from .paper_replay import run_historical_paper, atr
+from .ollama import OllamaLocal
+from .feeds import FeedCache
 from .research import generate
+from .scenarios import run_scenarios
 from .settings import SettingsStore
 from .strategies import DualMomentum
 from .risk import RiskConfig, TradeIntent, Portfolio, assess
@@ -43,8 +46,21 @@ class Service:
                                          if item.get("paper_enabled")}
                                         if report_path.exists() else set())
         self.lock = RLock()
+        self.ollama = OllamaLocal()
+        self.ollama_lock = RLock()
+        self.ollama_job = {"status": "idle"}
+        self.ollama_prepared = None
+        self.scenario_report = None
+        self.feeds = FeedCache(data_dir / "feeds.json")
+        self.feed_last_error = ""
+        self.feed_refresh_lock = RLock()
+        self.feed_stop = Event()
+        self.feed_thread = Thread(target=self._feed_loop, daemon=True)
+        self.feed_thread.start()
 
     def close(self):
+        self.feed_stop.set()
+        self.feed_thread.join(timeout=2)
         self.settings.close()
         self.audit.close()
         self.paper.close()
@@ -67,6 +83,149 @@ class Service:
     def paper_summary(self):
         path = self.reports / "paper_run.json"
         return json.loads(path.read_text()) if path.exists() else {"message": "Run a historical paper replay from the app."}
+
+    def ollama_status(self):
+        return self.ollama.status()
+
+    def configure_ollama_local_only(self):
+        result = self.ollama.configure_local_only()
+        self.settings.log("ollama_local_only", "Enabled Ollama local-only configuration", {})
+        return result
+
+    def ollama_result(self):
+        with self.ollama_lock:
+            return dict(self.ollama_job)
+
+    def feeds_status(self):
+        config = self.settings.get()
+        return {**self.feeds.snapshot(config["ai_sources"]),
+                "auto_refresh": config["ai_auto_refresh"],
+                "background_error": self.feed_last_error}
+
+    def refresh_feeds(self):
+        with self.feed_refresh_lock:
+            ids = self.settings.get()["ai_sources"]
+            result = self.feeds.refresh(ids)
+            self.feed_last_error = ""
+            self.settings.log("feed_refresh", "Checked selected public feeds",
+                              {"sources": ids, "errors":
+                               [source["id"] for source in result["sources"]
+                                if source["enabled"] and source["error"]]})
+            return {**result, "auto_refresh": self.settings.get()["ai_auto_refresh"],
+                    "background_error": self.feed_last_error}
+
+    def _feed_loop(self):
+        while not self.feed_stop.is_set():
+            try:
+                config = self.settings.get()
+                if (config["ai_auto_refresh"] and config["ai_sources"] and
+                    self.feeds.due(config["ai_sources"])):
+                    self.refresh_feeds()
+            except Exception as error:
+                self.feed_last_error = f"Automatic feed check failed ({type(error).__name__})"
+                try:
+                    self.settings.log("feed_refresh_error", self.feed_last_error, {})
+                except Exception:
+                    pass  # Service may be closing; nothing reached a broker or model.
+            self.feed_stop.wait(60)
+
+    def run_scenario(self, symbol: str):
+        if not isinstance(symbol, str) or not symbol.isascii() or not symbol.isalpha() or not (1 <= len(symbol) <= 6):
+            raise ValueError("Enter a US stock or ETF ticker with 1–6 letters")
+        symbol = symbol.upper()
+        symbols = list(dict.fromkeys(("SPY", "QQQ", symbol)))
+        histories = self._market_histories(symbols, require_current=True)
+        report = run_scenarios(histories, symbol)
+        report["data_provider"] = self.market.source(symbol)[0]
+        self.scenario_report = report
+        self.settings.log("scenario_run", "Ran historical paper-only scenarios",
+                          {"symbol": symbol, "as_of": report["as_of"], "paths": report["paths"]})
+        return report
+
+    def scenario_status(self):
+        return self.scenario_report or {"message": "Run a historical scenario test from Local AI."}
+
+    def prepare_ollama_share(self, sections: list[str]):
+        allowed = {"results", "scenario", "feeds"}
+        if (not isinstance(sections, list) or not sections or len(sections) > 3 or
+            any(not isinstance(section, str) or section not in allowed for section in sections) or
+            len(set(sections)) != len(sections)):
+            raise ValueError("Choose the results, scenario, or feed sections to share")
+        context = {"prepared_at": datetime.now(timezone.utc).isoformat(),
+                   "section_names": sections}
+        if "results" in sections:
+            research = self.research()
+            results = {}
+            for name, item in research.get("results", {}).items():
+                later = item.get("test") or {}
+                results[name] = {"paper_enabled": item.get("paper_enabled"),
+                                 "reason": item.get("reason"),
+                                 "later_total_return": later.get("total_return"),
+                                 "later_sharpe": later.get("sharpe"),
+                                 "later_max_drawdown": later.get("max_drawdown")}
+            paper = self.paper_summary()
+            context["results"] = {
+                "research_generated_at": research.get("generated_at"),
+                "research_provider": research.get("provider"), "strategies": results,
+                "historical_paper": {key: paper.get(key) for key in
+                                     ("start", "end", "total_return", "sharpe", "sortino",
+                                      "max_drawdown", "underperformed_spy", "benchmark", "model")},
+                "forward_paper": self.settings.forward_summary(),
+                "live_gate": self.settings.gate_status(),
+                "risk_halt": self.settings.halt_status()}
+        if "scenario" in sections:
+            if not self.scenario_report:
+                raise ValueError("Run a local scenario test before sharing its results")
+            context["scenario"] = self.scenario_report
+        if "feeds" in sections:
+            ids = self.settings.get()["ai_sources"]
+            if not ids:
+                raise ValueError("Enable at least one source before sharing feed headlines")
+            context["feeds"] = self.feeds.model_context(ids)
+        share_id = uuid4().hex
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+        with self.ollama_lock:
+            self.ollama_prepared = {"id": share_id, "context": context,
+                                    "expires_at": expires_at}
+        return {"id": share_id, "expires_at": expires_at.isoformat(),
+                "sections": sections, "preview": context,
+                "note": "Nothing has been sent to Ollama. Review this snapshot and confirm one use."}
+
+    def ask_ollama(self, model: str, question: str, share_id: str | None = None):
+        if not isinstance(model, str) or not isinstance(question, str) or not question.strip() or len(question) > 2000:
+            raise ValueError("Choose a local model and enter a question of at most 2,000 characters")
+        if not self.ollama.local_only_enabled():
+            raise ValueError("Enable Ollama local-only mode and restart Ollama before asking")
+        with self.ollama_lock:
+            if self.ollama_job["status"] == "working":
+                raise ValueError("Wait for the current Ollama answer before asking another question")
+            context = {}
+            if share_id is not None:
+                prepared = self.ollama_prepared
+                if (not isinstance(share_id, str) or not prepared or prepared["id"] != share_id or
+                    datetime.now(timezone.utc) >= prepared["expires_at"]):
+                    raise ValueError("Preview the selected data again before sharing it")
+                context = prepared["context"]
+                self.ollama_prepared = None  # one-time, explicit consent
+            job_id = uuid4().hex
+            self.ollama_job = {"id": job_id, "model": model, "status": "working"}
+        self.settings.log("ollama_question", "Asked local read-only model",
+                          {"model": model, "shared_sections": context.get("section_names", [])})
+
+        def answer_in_background():
+            try:
+                answer = self.ollama.chat(model, question, context)
+                result = {"id": job_id, "model": model, "status": "done", "answer": answer}
+            except Exception as error:
+                result = {"id": job_id, "model": model, "status": "error",
+                          "error": str(error) if isinstance(error, ValueError) else
+                                   "The local model could not complete the answer"}
+            with self.ollama_lock:
+                if self.ollama_job.get("id") == job_id:
+                    self.ollama_job = result
+
+        Thread(target=answer_in_background, daemon=True).start()
+        return {"id": job_id, "status": "working"}
 
     def paper_detail(self):
         saved = self.paper.load("historical-dual")
@@ -449,6 +608,10 @@ class Handler(BaseHTTPRequestHandler):
                     "/research": self.service.research,
                     "/paper": self.service.paper_summary,
                     "/paper/detail": self.service.paper_detail,
+                    "/ollama/status": self.service.ollama_status,
+                    "/ollama/result": self.service.ollama_result,
+                    "/feeds": self.service.feeds_status,
+                    "/scenario": self.service.scenario_status,
                     "/orders": lambda: {"orders": self.service.settings.proposals()},
                     "/fidelity/signal": self.service.manual_fidelity_signal,
                     "/fidelity/account": lambda: FidelityReadOnlyAdapter(self.service.audit).account(),
@@ -492,6 +655,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.replay(body.get("confirm_reset") is True))
             elif path == "/paper/sync":
                 self._send(200, self.service.sync_alpaca_paper())
+            elif path == "/feeds/refresh":
+                self._send(200, self.service.refresh_feeds())
+            elif path == "/scenario/run":
+                self._send(200, self.service.run_scenario(body.get("symbol")))
+            elif path == "/ollama/prepare":
+                self._send(200, self.service.prepare_ollama_share(body.get("sections")))
+            elif path == "/ollama/ask":
+                self._send(200, self.service.ask_ollama(body.get("model"), body.get("question"),
+                                                        body.get("share_id")))
+            elif path == "/ollama/configure-local-only":
+                self._send(200, self.service.configure_ollama_local_only())
             elif path == "/paper/forward-report/view":
                 self._send(200, self.service.settings.forward_report(mark_viewed=True))
             elif path == "/broker/snapshot":
