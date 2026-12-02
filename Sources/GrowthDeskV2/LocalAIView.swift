@@ -33,6 +33,8 @@ struct LocalAIView: View {
 
     private let sectionLabels: [ShareSection] = [
         ShareSection(id: "stocks", label: "Public price history and stock comparison (no holdings)"),
+        ShareSection(id: "market", label: "Refreshed quotes, distributions, and filed earnings (public)"),
+        ShareSection(id: "portfolio", label: "My shares, cash, and risk limits (private; preview first)"),
         ShareSection(id: "results", label: "Strategy research and historical simulation (no account data)"),
         ShareSection(id: "scenario", label: "Latest single-ticker historical scenarios"),
         ShareSection(id: "lessons", label: "Historical paper decision notes (no personal holdings)"),
@@ -54,7 +56,7 @@ struct LocalAIView: View {
         VStack(alignment: .leading, spacing: 18) {
             AICard {
                 Text("Local assistant").font(.title3.weight(.semibold))
-                Text("GrowthDesk uses Ollama already installed on your Mac. You can show it public market research for one question; your share counts, purchase dates, broker balances, and orders stay out of its prompt. It cannot place orders or change risk controls.")
+                Text("GrowthDesk uses Ollama already installed on your Mac. Public research and your manually entered portfolio are shared only when you select them, inspect the exact preview, and confirm one question. Broker credentials and orders are never shared. Ollama cannot place trades or change risk controls.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Check Ollama") {
@@ -81,6 +83,7 @@ struct LocalAIView: View {
             }
 
             stocksCard
+            refreshedResearchCard
             chatCard
             DisclosureGroup("More research tools: one ticker and official feeds") {
                 VStack(alignment: .leading, spacing: 18) {
@@ -207,6 +210,85 @@ struct LocalAIView: View {
         }
     }
 
+    private var refreshedResearchCard: some View {
+        AICard {
+            Text("Current research and actions").font(.title3.weight(.semibold))
+            Text("Refresh public quotes, cash distributions, and company earnings. Each price shows its source and time. An action is a rules-based risk review; stock buys stay locked until a strategy passes paper testing.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Button(backend.marketResearchBusy ? "Refreshing…" : "Refresh research data") {
+                    Task { await backend.refreshMarketResearch() }
+                }.buttonStyle(.borderedProminent)
+                    .disabled(backend.marketResearchBusy ||
+                              ((backend.settings["stock_watchlist"] as? [String] ?? []).isEmpty && backend.manualHoldings.isEmpty))
+                Text("No order is placed").font(.caption).foregroundStyle(.secondary)
+            }
+            if !backend.marketResearchNotice.isEmpty {
+                Text(backend.marketResearchNotice).font(.callout).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            let facts = object(backend.marketResearch, "facts")
+            if !facts.isEmpty {
+                Text("Last checked \(text(backend.marketResearch, "refreshed_at"))")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(facts.keys.sorted(), id: \.self) { symbol in
+                    let item = facts[symbol] as? [String: Any] ?? [:]
+                    Divider()
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(symbol).font(.callout.weight(.semibold))
+                        if let price = number(item, "price") {
+                            Text("\(dollars(price)) · \(text(item, "price_kind")) · \(text(item, "quote_provider"))")
+                                .font(.callout)
+                            Text("Quote dated \(text(item, "quote_as_of"))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let distribution = number(item, "distribution_yield_12m") {
+                            Text("Past 12-month cash distribution yield \(percent(distribution))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let multiple = number(item, "price_to_earnings_fy") {
+                            Text("Price / last filed fiscal-year diluted earnings \(multiple.formatted(.number.precision(.fractionLength(1))))× · year ended \(text(item, "eps_period_end"))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let issue = item["issue"] as? String, !issue.isEmpty {
+                            Text(issue).font(.caption).foregroundStyle(.orange)
+                        }
+                        if let issue = item["fundamentals_issue"] as? String, !issue.isEmpty {
+                            Text(issue).font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                let actions = backend.marketResearch["actions"] as? [[String: Any]] ?? []
+                if !actions.isEmpty {
+                    Divider()
+                    Text("What to do next").font(.headline)
+                    ForEach(actions.indices, id: \.self) { index in
+                        let action = actions[index]
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("\(text(action, "symbol")) · \(text(action, "status"))")
+                                .font(.callout.weight(.semibold))
+                            Text(text(action, "blurb")).font(.callout)
+                            Text(text(action, "where")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Divider()
+                    }
+                }
+                Button("Preview my portfolio and research for Ollama") {
+                    selectedSections = ["portfolio"]
+                    if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        question = "Explain the rules-based action review for my approved portfolio in 2–3 simple sentences. Use the dated facts shown, and do not invent an order."
+                    }
+                    Task { await backend.prepareOllamaShare(["portfolio"]) }
+                }.disabled(backend.manualHoldings.isEmpty)
+                Text("Your share counts and cash are included only in the exact preview below, after you choose the private portfolio section. Confirm one send to local Ollama if you want an explanation.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Add tickers or manual holdings, then refresh. A quote or source failure will appear here as an actual issue.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var scenarioCard: some View {
         AICard {
             Text("Historical scenarios").font(.title3.weight(.semibold))
@@ -323,7 +405,7 @@ struct LocalAIView: View {
     private var chatCard: some View {
         AICard {
             Text("Ask the local model").font(.title3.weight(.semibold))
-            Text("Ollama gets no GrowthDesk data unless you preview and confirm a one-time snapshot. Public market research can be shared; your manual holdings and broker account are excluded.")
+            Text("Ollama gets no GrowthDesk data unless you preview and confirm a one-time snapshot. The private portfolio section includes only the manual holdings and cash you entered, plus your risk limits; broker credentials and orders remain excluded.")
                 .font(.callout).foregroundStyle(.secondary)
             if !flag(backend.ollamaStatus, "can_ask") {
                 Label("Model not ready: \(backend.ollamaNotice)", systemImage: "exclamationmark.triangle.fill")
@@ -360,7 +442,7 @@ struct LocalAIView: View {
             }
             Divider()
             Text("Optional one-question data share").font(.headline)
-            Text("Choose data, preview the exact snapshot, then confirm a one-time send. Nothing is attached to ordinary questions.")
+            Text("Choose data, preview the exact snapshot, then confirm a one-time send. The private portfolio is never selected automatically. Nothing is attached to ordinary questions.")
                 .font(.callout).foregroundStyle(.secondary)
             ForEach(sectionLabels) { section in
                 Toggle(section.label, isOn: Binding(

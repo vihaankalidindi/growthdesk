@@ -26,6 +26,9 @@ final class AppBackend: ObservableObject {
     @Published var feedStatus: [String: Any] = [:]
     @Published var scenario: [String: Any] = [:]
     @Published var stockResearch: [String: Any] = [:]
+    @Published var marketResearch: [String: Any] = [:]
+    @Published var marketResearchNotice = ""
+    @Published var marketResearchBusy = false
     @Published var localAINotice = ""
     @Published var scenarioNotice = ""
     @Published var scenarioIsError = false
@@ -303,6 +306,7 @@ final class AppBackend: ObservableObject {
             feedStatus = try await request("/feeds")
             scenario = try await request("/scenario")
             stockResearch = try await request("/stocks")
+            marketResearch = try await request("/market-research")
             let notes = try await request("/ollama/notes")
             modelNotes = notes["notes"] as? [[String: Any]] ?? []
         } catch {
@@ -413,6 +417,22 @@ final class AppBackend: ObservableObject {
     }
 
     @MainActor
+    func refreshMarketResearch() async {
+        marketResearchBusy = true
+        marketResearchNotice = "Refreshing dated quotes, distributions, and filed earnings…"
+        defer { marketResearchBusy = false }
+        do {
+            do { try await syncKeychainSecrets() }
+            catch { brokerNotice = error.localizedDescription }
+            marketResearch = try await request("/market-research/refresh", method: "POST", body: [:])
+            ollamaPrepared = [:]
+            marketResearchNotice = "Research refreshed. Check each source and time below before acting."
+        } catch {
+            marketResearchNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
     func loadManualHoldings() async {
         do {
             let response = try await request("/holdings/manual")
@@ -434,7 +454,7 @@ final class AppBackend: ObservableObject {
                                          "quantity": quantity.trimmingCharacters(in: .whitespacesAndNewlines),
                                          "acquired_on": acquiredOn.trimmingCharacters(in: .whitespacesAndNewlines)])
             await loadManualHoldings()
-            manualHoldingsNotice = "Saved privately on this Mac. Ollama does not receive your holdings."
+            manualHoldingsNotice = "Saved privately on this Mac. Ollama receives them only if you preview and approve the private portfolio section."
             return true
         } catch {
             manualHoldingsNotice = error.localizedDescription
@@ -485,10 +505,11 @@ final class AppBackend: ObservableObject {
     @MainActor
     func refreshManualHoldingsRisk() async {
         manualHoldingsBusy = true
-        manualHoldingsNotice = "Refreshing public daily closes for your entered tickers…"
+        manualHoldingsNotice = "Refreshing public quotes and research for your entered tickers…"
         defer { manualHoldingsBusy = false }
         do {
             manualHoldingsRisk = try await request("/holdings/manual/refresh-risk", method: "POST", body: [:])
+            marketResearch = try await request("/market-research")
             manualHoldingsNotice = "Exposure estimate refreshed. Compare it with Fidelity before acting."
         } catch {
             manualHoldingsNotice = error.localizedDescription
@@ -501,6 +522,7 @@ final class AppBackend: ObservableObject {
         do {
             ollamaPrepared = try await request("/ollama/prepare", method: "POST",
                                                 body: ["sections": sections])
+            marketResearch = try await request("/market-research")
             ollamaNotice = "Review the exact snapshot below. Nothing has been sent to Ollama."
         } catch {
             ollamaNotice = error.localizedDescription

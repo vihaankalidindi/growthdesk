@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 from uuid import uuid4
 from statistics import mean
 from decimal import Decimal
+from concurrent.futures import ThreadPoolExecutor
+from math import ceil
 from urllib.parse import urlsplit
 import json
 import os
@@ -30,6 +32,7 @@ from .decision_notes import historical_decision_notes
 from .settings import SettingsStore
 from .strategies import DualMomentum
 from .risk import RiskConfig, TradeIntent, Portfolio, assess
+from .market_research import MarketResearch, _fresh_quote, _positive
 
 METRIC_GLOSSARY = {
     "net_sharpe": "Annualized mean return divided by return volatility after modeled costs; unstable with small samples.",
@@ -63,6 +66,8 @@ class Service:
         self.ollama_prepared = None
         self.scenario_report = None
         self.stock_comparison = None
+        self.market_research_provider = MarketResearch()
+        self.market_research = {}
         self.feeds = FeedCache(data_dir / "feeds.json")
         self.feed_last_error = ""
         self.feed_refresh_lock = RLock()
@@ -218,10 +223,130 @@ class Service:
                 "paper_stock_orders": "Stock paper orders are locked until a stock strategy passes an unbiased historical review and required market-data checks",
                 "note": "These comparisons rank historical scenarios, not future returns or executable trades."}
 
+    def market_research_status(self):
+        snapshot = self.market_research
+        if not snapshot:
+            return {"refreshed_at": None, "facts": {}, "actions": [],
+                    "message": "Refresh research to fetch dated quotes, distributions, and filed earnings."}
+        return {**snapshot, "actions": self._research_actions(snapshot["facts"])}
+
+    def _research_actions(self, facts: dict):
+        """Deterministic risk review. Unvalidated stock strategies cannot make buy tickets."""
+        config = self.settings.get()
+        quantities: dict[str, Decimal] = {}
+        for holding in self.settings.manual_holdings():
+            symbol = holding["symbol"]
+            quantities[symbol] = quantities.get(symbol, Decimal(0)) + Decimal(holding["quantity"])
+        cash = config["manual_cash"]
+        ready = bool(quantities and cash is not None and config["manual_portfolio_complete"] and
+                     all(facts.get(symbol, {}).get("quote_fresh") and
+                         _positive(facts[symbol].get("price")) for symbol in quantities))
+        equity = (Decimal(str(cash)) + sum(
+            (shares * Decimal(str(facts[symbol]["price"])) for symbol, shares in quantities.items()),
+            Decimal(0))) if ready else None
+        cap = Decimal(str(config["risk"]["max_position"]))
+        result = []
+        for symbol in sorted(set(facts) & (set(config["stock_watchlist"]) | set(quantities))):
+            fact = facts.get(symbol, {})
+            timestamp = fact.get("quote_as_of", "unavailable")
+            source = fact.get("quote_provider") or "no quote provider"
+            where = ("Manual holdings account. If this is Fidelity, place any trade yourself in "
+                     "Fidelity; GrowthDesk did not place it.")
+            card = {"symbol": symbol, "where": where, "as_of": timestamp,
+                    "source": source, "shares": str(quantities[symbol]) if symbol in quantities else None,
+                    "suggested_shares": None, "status": "No action"}
+            if not fact.get("quote_fresh") or not _positive(fact.get("price")):
+                card["blurb"] = (f"No trade in {symbol} is recommended because a current usable quote "
+                                 f"could not be verified. {fact.get('issue', 'Refresh the data and check the source before acting')}")
+            elif symbol not in quantities:
+                card["status"] = "Watch"
+                card["blurb"] = (f"Watch {symbol}; no buy order is supported because no stock entry strategy "
+                                 f"has passed the paper gate. The {source} price was dated {timestamp}; "
+                                 "historical scenario rankings do not prove a future gain.")
+            elif not ready or not equity or equity <= 0:
+                card["blurb"] = (f"No sized trade in {symbol} is recommended until the manual holdings list "
+                                 "and cash are confirmed complete with current prices. "
+                                 f"The {source} price was dated {timestamp}.")
+            else:
+                price = Decimal(str(fact["price"]))
+                value = quantities[symbol] * price
+                weight = value / equity
+                card["portfolio_weight"] = round(float(weight), 6)
+                if weight > cap:
+                    excess_shares = (value - cap * equity) / price
+                    review_shares = Decimal(ceil(excess_shares * 1000)) / Decimal(1000)
+                    card["status"] = "Review trim"
+                    card["suggested_shares"] = str(min(review_shares, quantities[symbol]))
+                    card["blurb"] = (f"Review trimming about {card['suggested_shares']} shares of {symbol} "
+                                     f"in your manual account: its estimated {weight:.1%} weight exceeds "
+                                     f"your {cap:.1%} position limit. Confirm the live quote, taxes, and "
+                                     f"share count before any manual order; {source} was dated {timestamp}.")
+                else:
+                    card["status"] = "Hold / no new order"
+                    card["blurb"] = (f"Hold {symbol} for now; its estimated {weight:.1%} weight is within "
+                                     f"your {cap:.1%} limit, and no stock entry strategy is admitted. "
+                                     f"The {source} price was dated {timestamp}; this is a risk review, "
+                                     "not a forecast of gains.")
+            result.append(card)
+        return result
+
+    def refresh_market_research(self, symbols: list[str] | None = None):
+        config = self.settings.get()
+        symbols = sorted(set(symbols) if symbols is not None else
+                         (set(config["stock_watchlist"]) |
+                          {item["symbol"] for item in self.settings.manual_holdings()}))
+        if not symbols:
+            raise ValueError("Add tickers in Research stocks or Positions before refreshing market facts")
+        if len(symbols) > 24:
+            raise ValueError("Research at most 24 distinct tickers at one time")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            values = list(pool.map(self.market_research_provider.one, symbols))
+        facts = {symbol: fact for symbol, fact in zip(symbols, values)}
+        available = set(self.broker_secrets.available())
+        if {"GrowthDesk.AlpacaPaper.Key", "GrowthDesk.AlpacaPaper.Secret"} <= available:
+            adapter = AlpacaAdapter(paper=True, audit=self.audit, secrets=self.broker_secrets)
+            for symbol in symbols:
+                if facts[symbol].get("quote_fresh"):
+                    continue
+                try:
+                    item = adapter.latest_iex_quote(symbol).get("quote") or {}
+                    bid, ask = _positive(item.get("bp")), _positive(item.get("ap"))
+                    stamp = datetime.fromisoformat(str(item["t"]).replace("Z", "+00:00"))
+                    if bid and ask and ask >= bid and _fresh_quote(stamp, datetime.now(timezone.utc)):
+                        fact = facts[symbol]
+                        old_stamp = fact.get("quote_as_of")
+                        if not old_stamp or stamp >= datetime.fromisoformat(old_stamp):
+                            price = round((bid + ask) / 2, 4)
+                            fact.update({"price": price, "quote_as_of": stamp.isoformat(),
+                                         "quote_provider": "Alpaca IEX (single-exchange bid/ask midpoint)",
+                                         "price_kind": "indicative midpoint, not a fill price",
+                                         "quote_fresh": True})
+                            fact.pop("issue", None)
+                            if fact.get("distribution_12m_per_share") is not None:
+                                fact["distribution_yield_12m"] = round(
+                                    fact["distribution_12m_per_share"] / price, 6)
+                            if fact.get("diluted_eps_fiscal_year", 0) > 0:
+                                fact["price_to_earnings_fy"] = round(
+                                    price / fact["diluted_eps_fiscal_year"], 2)
+                except (BrokerError, KeyError, TypeError, ValueError):
+                    pass  # Yahoo's dated quote remains visible; account data is never requested.
+        self.market_research = {"refreshed_at": datetime.now(timezone.utc).isoformat(),
+                                "facts": facts,
+                                "note": "Free public quotes are indicative, not guaranteed execution prices. "
+                                        "SEC earnings are filed historical figures. Missing fields are shown only "
+                                        "when the provider did not supply them; an unavailable valuation does not "
+                                        "invalidate a price-based risk review."}
+        self.settings.log("market_research_refresh", "Refreshed dated public research facts",
+                          {"symbols": symbols, "quote_issues": [symbol for symbol in symbols
+                           if not facts[symbol].get("quote_fresh")]})
+        return self.market_research_status()
+
     def manual_holdings_risk(self, *, refresh: bool = False):
         """Approximate private exposure from local closes; never a trade ticket."""
         config = self.settings.get()
         holdings = self.settings.manual_holdings()
+        if refresh and holdings:
+            self.refresh_market_research()
         cash = config["manual_cash"]
         totals: dict[str, Decimal] = {}
         for lot in holdings:
@@ -230,6 +355,17 @@ class Service:
         missing = []
         current_day = datetime.now(ZoneInfo("America/New_York")).date()
         for symbol, shares in sorted(totals.items()):
+            public_fact = self.market_research.get("facts", {}).get(symbol, {})
+            if public_fact.get("quote_fresh") and _positive(public_fact.get("price")):
+                price = Decimal(str(public_fact["price"]))
+                value = shares * price
+                rows.append({"symbol": symbol, "shares": str(shares),
+                             "as_of": public_fact["quote_as_of"], "adjusted_close": None,
+                             "reference_price": float(price),
+                             "price_kind": public_fact.get("price_kind", "dated public quote"),
+                             "price_provider": public_fact.get("quote_provider", "public research"),
+                             "estimated_value": float(value), "stale": False})
+                continue
             bars = self.market.get(symbol)
             if refresh and (not bars or (current_day - date.fromisoformat(bars[-1].date)).days > 4):
                 try:
@@ -247,6 +383,8 @@ class Service:
             value = shares * Decimal(str(latest.close))
             rows.append({"symbol": symbol, "shares": str(shares), "as_of": latest.date,
                          "adjusted_close": latest.close, "estimated_value": float(value),
+                         "reference_price": latest.close, "price_kind": "dividend-adjusted daily close",
+                         "price_provider": (self.market.source(symbol) or ["cached history"])[0],
                          "stale": age < 0 or age > 4})
         total_value = sum((Decimal(str(row["estimated_value"])) for row in rows), Decimal(0))
         equity = total_value + Decimal(str(cash or 0))
@@ -268,7 +406,7 @@ class Service:
         return {"positions": rows, "cash": cash, "estimated_equity": float(equity) if complete_estimate else None,
                 "complete_estimate": complete_estimate, "reasons": reasons,
                 "max_position": config["risk"]["max_position"],
-                "note": "Uses cached dividend-adjusted daily closes, not executable quotes. Values are approximate. No stock strategy is admitted for broker or Fidelity trade sizing."}
+                "note": "Uses a dated public quote when research was refreshed; otherwise cached dividend-adjusted daily closes. Values are approximate and not executable prices. No stock strategy is admitted for broker or Fidelity entry sizing."}
 
     def compare_stock_watchlist(self):
         watchlist = self.settings.get()["stock_watchlist"]
@@ -301,13 +439,32 @@ class Service:
         return self.stock_research_status()
 
     def prepare_ollama_share(self, sections: list[str]):
-        allowed = {"results", "scenario", "feeds", "stocks", "lessons"}
-        if (not isinstance(sections, list) or not sections or len(sections) > 5 or
+        allowed = {"results", "scenario", "feeds", "stocks", "lessons", "market", "portfolio"}
+        if (not isinstance(sections, list) or not sections or len(sections) > len(allowed) or
             any(not isinstance(section, str) or section not in allowed for section in sections) or
             len(set(sections)) != len(sections)):
-            raise ValueError("Choose valid research, scenario, stock, feed, or lesson sections to share")
+            raise ValueError("Choose valid research, market, portfolio, feed, or lesson sections to share")
         context = {"prepared_at": datetime.now(timezone.utc).isoformat(),
                    "section_names": sections}
+        if any(section in sections for section in ("market", "portfolio", "stocks")):
+            desired = set(self.settings.get()["stock_watchlist"])
+            if "portfolio" in sections:
+                desired.update(item["symbol"] for item in self.settings.manual_holdings())
+            prior = self.market_research
+            refreshed = prior.get("refreshed_at")
+            expired = (not refreshed or datetime.now(timezone.utc) -
+                       datetime.fromisoformat(refreshed) > timedelta(minutes=10))
+            if desired and (expired or set(prior.get("facts", {})) != desired or
+                            any(not fact.get("quote_fresh") for fact in prior.get("facts", {}).values())):
+                self.refresh_market_research(sorted(desired))
+        public_facts = self.market_research.get("facts", {})
+        if "market" in sections:
+            watchlist = self.settings.get()["stock_watchlist"]
+            if not watchlist:
+                raise ValueError("Add public research tickers before previewing market facts")
+            context["market"] = {"refreshed_at": self.market_research["refreshed_at"],
+                                 "facts": {symbol: public_facts.get(symbol) for symbol in watchlist},
+                                 "note": self.market_research["note"]}
         if "results" in sections:
             research = self.research()
             results = {}
@@ -347,11 +504,37 @@ class Service:
                 "scenarios": {symbol: report["options"].get(symbol) for symbol in watchlist},
                 "recent_daily_closes": {symbol: report["recent_daily_closes"].get(symbol, [])[-21:]
                                         for symbol in watchlist},
+                "dated_market_facts": {symbol: public_facts.get(symbol) for symbol in watchlist},
                 "note": "Only public price history and hypothetical scenarios are included. No owned shares, purchase dates, broker positions, account balances, or order details are included. User-selected surviving companies can bias historical comparisons; rankings are not validated stock signals or order instructions."}
+        if "portfolio" in sections:
+            holdings = self.settings.manual_holdings()
+            if not holdings:
+                raise ValueError("Enter manual holdings in Positions before previewing a private portfolio")
+            config = self.settings.get()
+            actions = self._research_actions(public_facts)
+            values = {item["symbol"] for item in holdings}
+            complete = (config["manual_portfolio_complete"] and config["manual_cash"] is not None and
+                        all(public_facts.get(symbol, {}).get("quote_fresh") for symbol in values))
+            estimated = (float(Decimal(str(config["manual_cash"])) + sum(
+                (Decimal(item["quantity"]) * Decimal(str(public_facts[item["symbol"]]["price"]))
+                 for item in holdings), Decimal(0))) if complete else None)
+            context["portfolio"] = {
+                "manual_lots": [{key: item[key] for key in ("symbol", "quantity", "acquired_on")}
+                                for item in holdings],
+                "available_cash": config["manual_cash"],
+                "list_confirmed_complete": config["manual_portfolio_complete"],
+                "estimated_equity": estimated,
+                "risk_limits": config["risk"], "direction": config["direction"],
+                "asset_toggles": config["assets"], "strategy_toggles": config["strategies"],
+                "dated_market_facts": {symbol: public_facts.get(symbol) for symbol in values},
+                "deterministic_action_review": [card for card in actions if card["symbol"] in values],
+                "note": "User-entered lots and cash, not a verified broker account. This private data is shared with local Ollama only after reviewing this exact preview and confirming one use. No order is placed. Do not infer cost basis from acquisition date."}
         if "feeds" in sections:
             ids = self.settings.get()["ai_sources"]
             if not ids:
                 raise ValueError("Enable at least one source before sharing feed headlines")
+            if self.feeds.due(ids):
+                self.refresh_feeds()
             context["feeds"] = self.feeds.model_context(ids)
         if "lessons" in sections:
             notes = self.paper_detail()["decision_notes"]
@@ -811,6 +994,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/feeds": self.service.feeds_status,
                     "/scenario": self.service.scenario_status,
                     "/stocks": self.service.stock_research_status,
+                    "/market-research": self.service.market_research_status,
                     "/holdings/manual": lambda: {"holdings": self.service.settings.manual_holdings()},
                     "/holdings/manual/risk": self.service.manual_holdings_risk,
                     "/orders": lambda: {"orders": self.service.settings.proposals()},
@@ -866,6 +1050,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.run_scenario(body.get("symbol")))
             elif path == "/stocks/compare":
                 self._send(200, self.service.compare_stock_watchlist())
+            elif path == "/market-research/refresh":
+                self._send(200, self.service.refresh_market_research())
             elif path == "/holdings/manual/add":
                 self._send(200, {"holding": self.service.settings.add_manual_holding(
                     body.get("symbol"), body.get("quantity"), body.get("acquired_on"))})

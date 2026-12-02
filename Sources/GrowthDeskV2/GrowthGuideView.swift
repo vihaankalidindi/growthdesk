@@ -75,8 +75,8 @@ struct GrowthGuideView: View {
     private var stockWalkthrough: some View {
         VStack(alignment: .leading, spacing: 18) {
             GuideCard {
-                Text("Your stocks and market research stay separate").font(.headline)
-                Text("GrowthDesk stores your shares, purchase dates, and entered cash locally for a concentration estimate. Its Ollama preview contains only the public market research you select, unless you yourself type personal details into a question or saved note.")
+                Text("Your stocks are private until you approve a preview").font(.headline)
+                Text("GrowthDesk stores shares, purchase dates, and cash on this Mac. Public research can be shared alone. Your manual portfolio and risk limits reach local Ollama only if you choose the private section, inspect every field, and confirm one send.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             step(1, "Enter stocks you own",
@@ -86,10 +86,10 @@ struct GrowthGuideView: View {
                  "Click Research ticker beside one holding, or Local AI → Compare my stocks to test all entered tickers. You can also type a comma-separated list and press Compare these stocks. The 500 historical paths use the same dates for every ticker.",
                  actions: [("Open Local AI", .localAI)])
             step(3, "Read the downside first",
-                 "The ranking starts with the bad-tail result and losing-path rate, then median return. Check the data-through date and source. Click any performance metric tile for its meaning and limits. A current list of surviving companies can bias a historical ranking.",
-                 actions: [("Open Strategies", .strategies)])
+                 "Click Refresh research data to fetch dated public quotes, cash distributions, and company earnings. Check the source and timestamp, then read each action card. A missing or stale quote produces No action; a position over your limit produces a manual trim review. Stock buys remain locked without a validated strategy.",
+                 actions: [("Open Local AI", .localAI)])
             step(4, "Ask Ollama if useful",
-                 "Click Preview market data for Ollama, inspect the exact snapshot, then confirm one send. The model can explain the comparison in simple language. It receives no share counts, purchase dates, cash, or broker orders from GrowthDesk. Save a useful answer as a local note and preview notes before sharing them later.",
+                 "Click Preview my portfolio and research for Ollama, inspect the exact shares, cash, risk limits, and dated market facts, then confirm one send. The model explains the rules-based action; it never places an order. You can also select only public data. Save a useful answer as a local note and review it again before sharing notes later.",
                  actions: [("Open Local AI", .localAI)])
             GuideCard {
                 Text("Stock trading status").font(.headline)
@@ -193,7 +193,13 @@ struct GrowthGuideView: View {
             }
             GuideCard {
                 Text("Ollama appears to do nothing").font(.headline)
-                Text("In Local AI, read the status beside Ask. Check Ollama should show a downloaded model and local-only ready. If it says setup needed, open Ollama, enable local-only mode, restart Ollama, and check again. A stock comparison runs without Ollama; after previewing research, you must still confirm the one-time send before the model receives it.")
+                Text("In Local AI, read the status beside Ask. Check Ollama should show a downloaded chat model and local-only ready. If it says setup needed, open Ollama, enable local-only mode, restart it, and check again. A reasoning model may need a shorter question or another downloaded chat model. Review the exact snapshot and confirm one send before the model receives it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Open Local AI") { page = .localAI }
+            }
+            GuideCard {
+                Text("Research says data is missing or stale").font(.headline)
+                Text("Open Local AI → Current research and actions → Refresh research data. Check the per-ticker quote time, provider, and any source error. Valuation uses the last SEC-filed fiscal-year earnings, and fund yield uses past cash distributions. A provider outage or an incomplete manual portfolio is a real reason to show No action; an unrelated missing valuation should not block a price-based risk review.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Open Local AI") { page = .localAI }
             }

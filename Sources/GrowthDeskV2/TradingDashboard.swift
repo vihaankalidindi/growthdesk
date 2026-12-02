@@ -591,7 +591,7 @@ struct TradingDashboard: View {
             }
             DeskCard {
                 Text("My portfolio risk view").font(.title3.weight(.semibold))
-                Text("GrowthDesk uses your entered holdings and the single-position limit in Risk & controls to estimate concentration. Enter available cash and confirm the list is complete before treating it as a whole-account estimate.")
+                Text("GrowthDesk uses your entered holdings and the single-position limit in Risk & controls to estimate concentration. Enter available cash and confirm the list is complete before treating it as a whole-account estimate. Refresh research to prefer dated raw quotes over cached adjusted closes.")
                     .font(.callout).foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 10)], alignment: .leading) {
                     TextField("Available cash in USD", text: $manualCashInput)
@@ -603,7 +603,7 @@ struct TradingDashboard: View {
                             backend.manualHoldingsNotice = "Enter zero or a positive cash amount."
                         }
                     }
-                    Button("Update public closing prices") {
+                    Button("Refresh public research prices") {
                         Task { await backend.refreshManualHoldingsRisk() }
                     }.disabled(backend.manualHoldingsBusy || backend.manualHoldings.isEmpty)
                 }
@@ -625,6 +625,8 @@ struct TradingDashboard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(text(position, "symbol")).font(.callout.weight(.semibold))
                         Text("Approx. \(dollars(number(position, "estimated_value"))) · \(percent(number(position, "weight"))) of entered account")
+                        Text("\(text(position, "price_kind")) · \(text(position, "price_provider")) · \(text(position, "as_of"))")
+                            .foregroundStyle(.secondary)
                         HStack {
                             if flag(position, "stale") { Text("Old data").foregroundStyle(.orange) }
                             if flag(position, "over_position_limit") {

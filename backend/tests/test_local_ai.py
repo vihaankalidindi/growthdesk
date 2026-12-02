@@ -9,7 +9,7 @@ import unittest
 
 from growthdesk.data import Bar
 from growthdesk.feeds import FeedCache
-from growthdesk.ollama import OllamaLocal
+from growthdesk.ollama import OllamaLocal, OllamaError
 from growthdesk.scenarios import run_scenarios
 from growthdesk.server import Service
 from growthdesk.decision_notes import historical_decision_notes
@@ -17,6 +17,25 @@ from growthdesk.paper import PaperFill
 
 
 class LocalAITests(unittest.TestCase):
+    def test_reasoning_only_answer_explains_output_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "server.json"
+            config.write_text('{"disable_ollama_cloud": true}')
+            client = OllamaLocal(config_path=config)
+            sent = []
+
+            def response(method, path, payload=None, timeout=5):
+                if path == "/api/tags":
+                    return {"models": [{"name": "deepseek-r1:14b", "size": 1000}]}
+                sent.append(payload)
+                return {"message": {"thinking": "analysis only", "content": ""}}
+
+            client._request = response
+            with self.assertRaisesRegex(OllamaError, "reasoning"):
+                client.chat("deepseek-r1:14b", "Explain the dated risk review", {"portfolio": {}})
+            self.assertIs(sent[0]["think"], False)
+            self.assertGreater(sent[0]["options"]["num_predict"], 600)
+
     def test_ollama_config_preserves_existing_values_and_models_are_local(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / ".ollama/server.json"
