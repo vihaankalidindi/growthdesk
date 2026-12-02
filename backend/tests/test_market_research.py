@@ -89,6 +89,75 @@ class MarketResearchTests(unittest.TestCase):
             finally:
                 service.close()
 
+    def test_quick_amount_includes_schd_yield_and_never_invents_success_odds(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+
+            class FakeResearch:
+                def one(self, symbol):
+                    return {"symbol": symbol, "security_type": "ETF", "price": 35.0,
+                            "price_kind": "last regular-market price", "quote_fresh": True,
+                            "quote_as_of": datetime.now(timezone.utc).isoformat(),
+                            "quote_provider": "Yahoo Finance chart",
+                            "distribution_provider": "Yahoo Finance chart",
+                            "distribution_yield_percent_12m": 2.96}
+
+            service.market_research_provider = FakeResearch()
+            try:
+                service.settings.add_manual_holding("SCHD", "1", "01.01.2026")
+                service.settings.update("manual_cash", 1000.0)
+                service.settings.update("manual_portfolio_complete", True)
+                service.settings.update("stock_watchlist", ["SCHD"])
+                quick = service.assess_quick_view(30, "schd")
+                self.assertEqual(quick["action"], "Hold cash")
+                self.assertIn("$30.00", quick["headline"])
+                self.assertIn("2.96%", quick["distribution_context"])
+                self.assertIsNone(quick["historical_evidence"])
+                self.assertNotIn("probability of success", str(quick).lower())
+                preview = service.prepare_ollama_share(["portfolio"])["preview"]["portfolio"]
+                self.assertEqual(preview["requested_amount_review"]["amount"], 30)
+                service.settings.update("manual_cash", 10.0)
+                self.assertEqual(service.quick_view_status()["headline"], "")
+                over_cash = service.assess_quick_view(30, "SCHD")
+                self.assertEqual(over_cash["action"], "No action")
+                self.assertIn("exceeds entered cash", over_cash["headline"])
+                service.settings.update("manual_cash", 1000.0)
+                service.stock_comparison = {"watchlist": ["SCHD"],
+                                            "risk_first_ranking": ["SCHD"],
+                                            "options": {"SCHD": {"loss_frequency": 0.4}},
+                                            "paths": 500, "as_of": "2026-12-01"}
+                quick = service.assess_quick_view(30, "SCHD")
+                self.assertEqual(quick["historical_evidence"]["positive_path_percent"], 60.0)
+                self.assertIn("not a probability", quick["historical_evidence"]["label"])
+            finally:
+                service.close()
+
+    def test_quick_amount_waits_when_focus_quote_fails(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+
+            class FakeResearch:
+                def one(self, symbol):
+                    good = symbol == "AAPL"
+                    return {"symbol": symbol, "price": 100.0 if good else None,
+                            "quote_fresh": good, "quote_provider": "test quote" if good else None,
+                            "quote_as_of": datetime.now(timezone.utc).isoformat() if good else None,
+                            "issue": "Quote refresh failed: provider down" if not good else None}
+
+            service.market_research_provider = FakeResearch()
+            try:
+                service.settings.add_manual_holding("AAPL", "1", "01.01.2026")
+                service.settings.update("manual_cash", 1000.0)
+                service.settings.update("manual_portfolio_complete", True)
+                report = service.assess_quick_view(30, "SCHD")
+                self.assertEqual(report["action"], "No action")
+                self.assertIn("Wait on SCHD data", report["headline"])
+                self.assertIn("provider down", report["distribution_context"])
+            finally:
+                service.close()
+
 
 if __name__ == "__main__":
     unittest.main()

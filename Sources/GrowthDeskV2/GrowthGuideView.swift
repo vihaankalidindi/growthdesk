@@ -85,11 +85,11 @@ struct GrowthGuideView: View {
             step(2, "Compare candidates",
                  "Click Research ticker beside one holding, or Local AI → Compare my stocks to test all entered tickers. You can also type a comma-separated list and press Compare these stocks. The 500 historical paths use the same dates for every ticker.",
                  actions: [("Open Local AI", .localAI)])
-            step(3, "Read the downside first",
-                 "Click Refresh research data to fetch dated public quotes, cash distributions, and company earnings. Check the source and timestamp, then read each action card. A missing or stale quote produces No action; a position over your limit produces a manual trim review. Stock buys remain locked without a validated strategy.",
+            step(3, "Get a quick cash decision",
+                 "Open Local AI → Quick decision. Enter the amount you are considering and an optional focus ticker such as SCHD, then click What should I do? The short result states Hold cash, Review trim, or No action, and shows the focus ticker's past-year cash-distribution yield when available. It fetches current research if needed; no order is placed.",
                  actions: [("Open Local AI", .localAI)])
             step(4, "Ask Ollama if useful",
-                 "Click Preview my portfolio and research for Ollama, inspect the exact shares, cash, risk limits, and dated market facts, then confirm one send. The model explains the rules-based action; it never places an order. You can also select only public data. Save a useful answer as a local note and review it again before sharing notes later.",
+                 "The quick decision works without Ollama. To get a two-sentence explanation, click Ask Ollama for a two-sentence explanation, inspect the exact shares, cash, risk limits, focus ticker facts, and decision in the preview, then confirm one send. A historical positive-path percentage is past simulation evidence, never the chance of a future gain.",
                  actions: [("Open Local AI", .localAI)])
             GuideCard {
                 Text("Stock trading status").font(.headline)

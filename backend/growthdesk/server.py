@@ -15,7 +15,7 @@ from uuid import uuid4
 from statistics import mean
 from decimal import Decimal
 from concurrent.futures import ThreadPoolExecutor
-from math import ceil
+from math import ceil, isfinite
 from urllib.parse import urlsplit
 import json
 import os
@@ -32,7 +32,7 @@ from .decision_notes import historical_decision_notes
 from .settings import SettingsStore
 from .strategies import DualMomentum
 from .risk import RiskConfig, TradeIntent, Portfolio, assess
-from .market_research import MarketResearch, _fresh_quote, _positive
+from .market_research import MarketResearch, TICKER, _fresh_quote, _positive
 
 METRIC_GLOSSARY = {
     "net_sharpe": "Annualized mean return divided by return volatility after modeled costs; unstable with small samples.",
@@ -68,6 +68,8 @@ class Service:
         self.stock_comparison = None
         self.market_research_provider = MarketResearch()
         self.market_research = {}
+        self.quick_view_report = {}
+        self.quick_view_signature = None
         self.feeds = FeedCache(data_dir / "feeds.json")
         self.feed_last_error = ""
         self.feed_refresh_lock = RLock()
@@ -230,6 +232,132 @@ class Service:
                     "message": "Refresh research to fetch dated quotes, distributions, and filed earnings."}
         return {**snapshot, "actions": self._research_actions(snapshot["facts"])}
 
+    def quick_view_status(self):
+        stamp = self.quick_view_report.get("market_refreshed_at")
+        if (self.quick_view_signature != self._quick_view_inputs() or
+            (stamp and (stamp != self.market_research.get("refreshed_at") or
+                        datetime.now(timezone.utc) - datetime.fromisoformat(stamp) >
+                        timedelta(minutes=10)))):
+            self.quick_view_report = {}
+        return self.quick_view_report or {"headline": "", "message": "Enter an amount to assess."}
+
+    def _quick_view_inputs(self):
+        config = self.settings.get()
+        return json.dumps({"holdings": self.settings.manual_holdings(),
+                           "cash": config["manual_cash"],
+                           "complete": config["manual_portfolio_complete"],
+                           "risk": config["risk"],
+                           "watchlist": config["stock_watchlist"]}, sort_keys=True)
+
+    def assess_quick_view(self, amount, focus_symbol=None):
+        """Short, auditable $-amount decision. Historical paths are never forward odds."""
+        if (not isinstance(amount, (int, float)) or isinstance(amount, bool) or
+            amount <= 0 or amount > 1_000_000 or not isfinite(amount)):
+            raise ValueError("Enter an amount between $0.01 and $1,000,000")
+        dollars = Decimal(str(amount)).quantize(Decimal("0.01"))
+        if dollars <= 0:
+            raise ValueError("Enter at least $0.01")
+        if focus_symbol is not None:
+            if not isinstance(focus_symbol, str):
+                raise ValueError("Enter a valid focus ticker such as SCHD")
+            focus_symbol = focus_symbol.strip().upper() or None
+            if focus_symbol is not None and not TICKER.fullmatch(focus_symbol):
+                raise ValueError("Enter a valid focus ticker such as SCHD")
+        config = self.settings.get()
+        holdings = self.settings.manual_holdings()
+        if not holdings:
+            report = {"amount": float(dollars), "action": "No action",
+                      "headline": "Add your holdings first",
+                      "reason": "Enter your shares and cash in Positions so the $ amount can be checked against your risk limits.",
+                      "where": "Positions → My stocks", "historical_evidence": None}
+            self.quick_view_report = report
+            self.quick_view_signature = self._quick_view_inputs()
+            return report
+        desired = {item["symbol"] for item in holdings}
+        if focus_symbol:
+            desired.add(focus_symbol)
+        old = self.market_research
+        fetched = old.get("refreshed_at")
+        now = datetime.now(timezone.utc)
+        def usable(symbol):
+            fact = old.get("facts", {}).get(symbol, {})
+            try:
+                as_of = datetime.fromisoformat(fact["quote_as_of"])
+                return bool(fact.get("quote_fresh") and _positive(fact.get("price")) and
+                            _fresh_quote(as_of, now))
+            except (KeyError, TypeError, ValueError):
+                return False
+        if (not fetched or set(old.get("facts", {})) != desired or
+            now - datetime.fromisoformat(fetched) > timedelta(minutes=10) or
+            any(not usable(symbol) for symbol in desired) or
+            (focus_symbol and old.get("facts", {}).get(focus_symbol, {}).get(
+                "distribution_yield_percent_12m") is None)):
+            self.refresh_market_research(sorted(desired))
+        facts = self.market_research["facts"]
+        actions = self._research_actions(facts)
+        issue = next((symbol for symbol in sorted(desired)
+                      if not facts.get(symbol, {}).get("quote_fresh")), None)
+        cash = config["manual_cash"]
+        amount_text = f"${dollars:,.2f}"
+        if issue:
+            action, headline = "No action", f"Wait on {issue} data"
+            reason = f"A current quote for {issue} could not be verified. Refresh research before using {amount_text} or changing shares."
+        elif cash is None or not config["manual_portfolio_complete"]:
+            action, headline = "No action", "Complete your portfolio first"
+            reason = "Confirm all holdings and available cash in Positions before GrowthDesk sizes a move."
+        elif dollars > Decimal(str(cash)):
+            action, headline = "No action", "Amount exceeds entered cash"
+            reason = f"Only ${Decimal(str(cash)):,.2f} of cash is entered. Check the balance before using {amount_text}."
+        else:
+            trims = [card for card in actions if card["status"] == "Review trim"]
+            trim = max(trims, key=lambda card: card.get("portfolio_weight", 0)) if trims else None
+            if trim:
+                action, headline = "Review trim", f"Review trimming {trim['symbol']}"
+                reason = (f"Its estimated weight is above your position limit. Review about "
+                          f"{trim['suggested_shares']} shares in your manual account; keep "
+                          f"{amount_text} unallocated until that risk check is resolved.")
+            else:
+                action, headline = "Hold cash", f"Keep {amount_text} in cash for now"
+                reason = ("No stock buy rule has passed paper admission, and your current holdings "
+                          "do not breach the position cap. GrowthDesk has no evidence-based stock "
+                          "purchase to recommend today.")
+        distribution_line = None
+        focus = facts.get(focus_symbol or "", {})
+        if focus_symbol and focus.get("distribution_yield_percent_12m") is not None:
+            distribution_line = (f"{focus_symbol} past-year cash distribution yield: "
+                                 f"{focus['distribution_yield_percent_12m']:.2f}% "
+                                 f"({focus.get('distribution_provider', 'Yahoo Finance chart')} cash; "
+                                 f"{focus['quote_provider']} price dated {focus['quote_as_of'][:10]}). "
+                                 "Not a forward yield.")
+        elif focus_symbol:
+            distribution_line = (f"{focus_symbol} distribution yield could not be verified: "
+                                 f"{focus.get('issue', 'no cash distribution events were returned')}.")
+        historical = None
+        comparison = self.stock_comparison
+        if (comparison and comparison.get("watchlist") == config["stock_watchlist"] and
+            (date.today() - date.fromisoformat(comparison["as_of"])).days <= 4):
+            ranked = comparison.get("risk_first_ranking") or []
+            if ranked and (not focus_symbol or focus_symbol in comparison["watchlist"]):
+                ticker = focus_symbol or ranked[0]
+                value = comparison["options"][ticker]
+                historical = {
+                    "symbol": ticker, "positive_path_percent": round(100 * (1 - value["loss_frequency"]), 1),
+                    "paths": comparison["paths"], "as_of": comparison["as_of"],
+                    "label": "Share of modeled historical paths that ended positive; not a probability of a future gain."}
+        report = {"amount": float(dollars), "action": action, "headline": headline,
+                  "reason": reason,
+                  "where": "Your manual account; if it is Fidelity, place any trade yourself. GrowthDesk placed none.",
+                  "focus_symbol": focus_symbol, "distribution_context": distribution_line,
+                  "historical_evidence": historical,
+                  "market_refreshed_at": self.market_research["refreshed_at"],
+                  "note": "A historical positive-path share is not a calibrated probability that a suggestion will work."}
+        self.quick_view_report = report
+        self.quick_view_signature = self._quick_view_inputs()
+        self.settings.log("quick_view", "Assessed requested cash amount without placing an order",
+                          {"amount": float(dollars), "focus_symbol": focus_symbol, "action": action,
+                           "market_refreshed_at": report["market_refreshed_at"]})
+        return report
+
     def _research_actions(self, facts: dict):
         """Deterministic risk review. Unvalidated stock strategies cannot make buy tickets."""
         config = self.settings.get()
@@ -325,6 +453,8 @@ class Service:
                             if fact.get("distribution_12m_per_share") is not None:
                                 fact["distribution_yield_12m"] = round(
                                     fact["distribution_12m_per_share"] / price, 6)
+                                fact["distribution_yield_percent_12m"] = round(
+                                    100 * fact["distribution_12m_per_share"] / price, 2)
                             if fact.get("diluted_eps_fiscal_year", 0) > 0:
                                 fact["price_to_earnings_fy"] = round(
                                     price / fact["diluted_eps_fiscal_year"], 2)
@@ -439,6 +569,7 @@ class Service:
         return self.stock_research_status()
 
     def prepare_ollama_share(self, sections: list[str]):
+        self.quick_view_status()
         allowed = {"results", "scenario", "feeds", "stocks", "lessons", "market", "portfolio"}
         if (not isinstance(sections, list) or not sections or len(sections) > len(allowed) or
             any(not isinstance(section, str) or section not in allowed for section in sections) or
@@ -447,9 +578,12 @@ class Service:
         context = {"prepared_at": datetime.now(timezone.utc).isoformat(),
                    "section_names": sections}
         if any(section in sections for section in ("market", "portfolio", "stocks")):
-            desired = set(self.settings.get()["stock_watchlist"])
+            desired = (set(self.settings.get()["stock_watchlist"])
+                       if "market" in sections or "stocks" in sections else set())
             if "portfolio" in sections:
                 desired.update(item["symbol"] for item in self.settings.manual_holdings())
+                if self.quick_view_report.get("focus_symbol"):
+                    desired.add(self.quick_view_report["focus_symbol"])
             prior = self.market_research
             refreshed = prior.get("refreshed_at")
             expired = (not refreshed or datetime.now(timezone.utc) -
@@ -518,6 +652,7 @@ class Service:
             estimated = (float(Decimal(str(config["manual_cash"])) + sum(
                 (Decimal(item["quantity"]) * Decimal(str(public_facts[item["symbol"]]["price"]))
                  for item in holdings), Decimal(0))) if complete else None)
+            focus_symbol = self.quick_view_report.get("focus_symbol")
             context["portfolio"] = {
                 "manual_lots": [{key: item[key] for key in ("symbol", "quantity", "acquired_on")}
                                 for item in holdings],
@@ -526,9 +661,13 @@ class Service:
                 "estimated_equity": estimated,
                 "risk_limits": config["risk"], "direction": config["direction"],
                 "asset_toggles": config["assets"], "strategy_toggles": config["strategies"],
-                "dated_market_facts": {symbol: public_facts.get(symbol) for symbol in values},
+                "dated_market_facts": {symbol: public_facts.get(symbol) for symbol in
+                                       (values | ({focus_symbol} if focus_symbol else set()))},
                 "deterministic_action_review": [card for card in actions if card["symbol"] in values],
                 "note": "User-entered lots and cash, not a verified broker account. This private data is shared with local Ollama only after reviewing this exact preview and confirming one use. No order is placed. Do not infer cost basis from acquisition date."}
+            if (self.quick_view_report and
+                self.quick_view_report.get("market_refreshed_at") == self.market_research.get("refreshed_at")):
+                context["portfolio"]["requested_amount_review"] = self.quick_view_report
         if "feeds" in sections:
             ids = self.settings.get()["ai_sources"]
             if not ids:
@@ -995,6 +1134,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/scenario": self.service.scenario_status,
                     "/stocks": self.service.stock_research_status,
                     "/market-research": self.service.market_research_status,
+                    "/market-research/quick": self.service.quick_view_status,
                     "/holdings/manual": lambda: {"holdings": self.service.settings.manual_holdings()},
                     "/holdings/manual/risk": self.service.manual_holdings_risk,
                     "/orders": lambda: {"orders": self.service.settings.proposals()},
@@ -1052,6 +1192,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.compare_stock_watchlist())
             elif path == "/market-research/refresh":
                 self._send(200, self.service.refresh_market_research())
+            elif path == "/market-research/quick":
+                self._send(200, self.service.assess_quick_view(body.get("amount"), body.get("focus_symbol")))
             elif path == "/holdings/manual/add":
                 self._send(200, {"holding": self.service.settings.add_manual_holding(
                     body.get("symbol"), body.get("quantity"), body.get("acquired_on"))})

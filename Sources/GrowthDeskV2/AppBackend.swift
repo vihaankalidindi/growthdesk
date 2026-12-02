@@ -29,6 +29,9 @@ final class AppBackend: ObservableObject {
     @Published var marketResearch: [String: Any] = [:]
     @Published var marketResearchNotice = ""
     @Published var marketResearchBusy = false
+    @Published var quickView: [String: Any] = [:]
+    @Published var quickNotice = ""
+    @Published var quickBusy = false
     @Published var localAINotice = ""
     @Published var scenarioNotice = ""
     @Published var scenarioIsError = false
@@ -307,6 +310,7 @@ final class AppBackend: ObservableObject {
             scenario = try await request("/scenario")
             stockResearch = try await request("/stocks")
             marketResearch = try await request("/market-research")
+            quickView = try await request("/market-research/quick")
             let notes = try await request("/ollama/notes")
             modelNotes = notes["notes"] as? [[String: Any]] ?? []
         } catch {
@@ -429,6 +433,31 @@ final class AppBackend: ObservableObject {
             marketResearchNotice = "Research refreshed. Check each source and time below before acting."
         } catch {
             marketResearchNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func assessQuickView(amount: String, focusSymbol: String) async {
+        guard let dollars = Double(amount), dollars >= 0.01, dollars <= 1_000_000,
+              dollars.isFinite else {
+            quickNotice = "Enter an amount from $0.01 to $1,000,000."
+            return
+        }
+        quickBusy = true
+        quickView = [:]
+        quickNotice = "Checking your portfolio and the latest available research…"
+        defer { quickBusy = false }
+        do {
+            do { try await syncKeychainSecrets() }
+            catch { brokerNotice = error.localizedDescription }
+            quickView = try await request("/market-research/quick", method: "POST",
+                                          body: ["amount": dollars,
+                                                 "focus_symbol": focusSymbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()])
+            marketResearch = try await request("/market-research")
+            ollamaPrepared = [:]
+            quickNotice = "Ready. No order was placed."
+        } catch {
+            quickNotice = error.localizedDescription
         }
     }
 

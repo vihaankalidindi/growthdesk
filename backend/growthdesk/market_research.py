@@ -22,7 +22,7 @@ TICKER = re.compile(r"[A-Z]{1,6}(?:[.-][A-Z]{1,2})?")
 
 
 def _json(url: str, *, sec: bool = False) -> dict:
-    headers = {"User-Agent": SEC_AGENT if sec else "Mozilla/5.0 GrowthDesk/0.5"}
+    headers = {"User-Agent": SEC_AGENT if sec else "Mozilla/5.0 GrowthDesk/0.6"}
     request = Request(url, headers=headers)
     with open_https(request, timeout=12) as response:
         payload = json.load(response)
@@ -100,6 +100,7 @@ def _parse_chart(symbol: str, payload: dict, now: datetime) -> dict:
             "quote_fresh": _fresh_quote(as_of, now),
             "distribution_12m_per_share": total if distributions else None,
             "distribution_yield_12m": round(total / price, 6) if distributions else None,
+            "distribution_yield_percent_12m": round(100 * total / price, 2) if distributions else None,
             "distribution_events": distributions,
             "distribution_provider": "Yahoo Finance chart" if distributions else None,
             "distribution_note": "Backward-looking cash distributions divided by the dated price; not a forward yield."}
