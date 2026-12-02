@@ -65,58 +65,22 @@ struct TradingDashboard: View {
     @State private var ibkrAccount = ""
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("GrowthDesk", systemImage: "chart.line.uptrend.xyaxis")
-                    .font(.system(size: 21, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Palette.mint)
-                    .padding(.bottom, 20)
-                ForEach(DeskPage.allCases, id: \.self) { item in
-                    Button {
-                        page = item
-                    } label: {
-                        Label(item.rawValue, systemImage: item.icon)
-                            .foregroundStyle(page == item ? Palette.mint : Color.primary.opacity(0.8))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(page == item ? Palette.mint.opacity(0.12) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 8))
-                    }.buttonStyle(.plain)
+        GeometryReader { geometry in
+            if geometry.size.width < 1000 {
+                VStack(spacing: 0) {
+                    compactNavigation
+                    Divider()
+                    mainContent
                 }
-                Spacer()
-                HStack {
-                    Circle().fill(backend.connected ? Palette.mint : Palette.orange).frame(width: 7, height: 7)
-                    Text(backend.connected ? "Local service" : "Disconnected")
-                        .foregroundStyle(.secondary)
-                }.font(.caption)
-            }.padding(18).frame(width: 205).background(Palette.panel)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    header
-                    if !backend.connected {
-                        DeskCard {
-                            Text("The local Python service is starting.").font(.headline)
-                            Text("The app keeps its data on this Mac. Python 3.11 or later is required.")
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        switch page {
-                        case .overview: overview
-                        case .paper: paperPage
-                        case .positions: positionsPage
-                        case .orders: ordersPage
-                        case .strategies: strategyPage
-                        case .risk: riskPage
-                        case .brokers: brokersPage
-                        case .journal: journalPage
-                        case .localAI: LocalAIView(backend: backend)
-                        case .guide: guidePage
-                        }
-                    }
-                }.padding(28).frame(maxWidth: 1120)
+            } else {
+                HStack(spacing: 0) {
+                    sidebar
+                    Divider()
+                    mainContent
+                }
             }
-        }.background(Palette.background)
+        }
+            .background(Palette.background)
             .tint(Palette.mint)
             .confirmationDialog("Replace historical paper replay?", isPresented: $confirmReplay) {
                 Button("Reset and run replay", role: .destructive) {
@@ -125,6 +89,80 @@ struct TradingDashboard: View {
             } message: {
                 Text("The prior paper account and fills remain in the audit history. A new replay starts at the beginning of the selected dates.")
             }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("GrowthDesk", systemImage: "chart.line.uptrend.xyaxis")
+                .font(.system(size: 21, weight: .semibold, design: .rounded))
+                .foregroundStyle(Palette.mint)
+                .padding(.bottom, 20)
+            ForEach(DeskPage.allCases, id: \.self) { item in
+                Button { page = item } label: {
+                    Label(item.rawValue, systemImage: item.icon)
+                        .foregroundStyle(page == item ? Palette.mint : Color.primary.opacity(0.8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(page == item ? Palette.mint.opacity(0.12) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.plain)
+            }
+            Spacer()
+            HStack {
+                Circle().fill(backend.connected ? Palette.mint : Palette.orange).frame(width: 7, height: 7)
+                Text(backend.connected ? "Local service" : "Disconnected")
+                    .foregroundStyle(.secondary)
+            }.font(.caption)
+        }.padding(18).frame(width: 205).background(Palette.panel)
+    }
+
+    private var compactNavigation: some View {
+        HStack {
+            Label("GrowthDesk", systemImage: "chart.line.uptrend.xyaxis")
+                .font(.headline).foregroundStyle(Palette.mint)
+            Spacer()
+            Picker("Page", selection: $page) {
+                ForEach(DeskPage.allCases, id: \.self) { item in
+                    Label(item.rawValue, systemImage: item.icon).tag(item)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(width: 220)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(Palette.panel)
+    }
+
+    private var mainContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                if !backend.connected {
+                    DeskCard {
+                        Text("The local Python service is starting.").font(.headline)
+                        Text("The app keeps its data on this Mac. Python 3.11 or later is required.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    switch page {
+                    case .overview: overview
+                    case .paper: paperPage
+                    case .positions: positionsPage
+                    case .orders: ordersPage
+                    case .strategies: strategyPage
+                    case .risk: riskPage
+                    case .brokers: brokersPage
+                    case .journal: journalPage
+                    case .localAI: LocalAIView(backend: backend)
+                    case .guide: guidePage
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 1120)
+            .frame(maxWidth: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var header: some View {
@@ -756,17 +794,38 @@ struct TradingDashboard: View {
                 Text("Alpaca API keys").font(.headline)
                 Text("Enter keys from your Alpaca dashboard. They are stored in macOS Keychain and never written to the project or logs.")
                     .font(.callout).foregroundStyle(.secondary)
-                KeychainEditor(service: "GrowthDesk.AlpacaPaper.Key", label: "Paper key ID")
-                KeychainEditor(service: "GrowthDesk.AlpacaPaper.Secret", label: "Paper secret")
-                KeychainEditor(service: "GrowthDesk.AlpacaLive.Key", label: "Live key ID")
-                KeychainEditor(service: "GrowthDesk.AlpacaLive.Secret", label: "Live secret")
+                KeychainEditor(service: "GrowthDesk.AlpacaPaper.Key", label: "Paper key ID",
+                               onSave: { Task { await backend.refreshKeychainSecrets() } })
+                KeychainEditor(service: "GrowthDesk.AlpacaPaper.Secret", label: "Paper secret",
+                               onSave: { Task { await backend.refreshKeychainSecrets() } })
+                KeychainEditor(service: "GrowthDesk.AlpacaLive.Key", label: "Live key ID",
+                               onSave: { Task { await backend.refreshKeychainSecrets() } })
+                KeychainEditor(service: "GrowthDesk.AlpacaLive.Secret", label: "Live secret",
+                               onSave: { Task { await backend.refreshKeychainSecrets() } })
+                Button("Test paper connection") { Task { await backend.checkPaperConnection() } }
+                if !backend.brokerNotice.isEmpty {
+                    Text(backend.brokerNotice).font(.callout).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                let checks = object(backend.paperConnection, "checks")
+                ForEach(["account", "market_data"], id: \.self) { name in
+                    let result = object(checks, name)
+                    if !result.isEmpty {
+                        Label("\(name == "account" ? "Paper account" : "Market data"): \(text(result, "message"))",
+                              systemImage: flag(result, "connected") ? "checkmark.circle" : "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(flag(result, "connected") ? Palette.mint : Palette.orange)
+                            .textSelection(.enabled)
+                    }
+                }
             }
             DeskCard {
                 Text("Fidelity through SnapTrade Personal").font(.headline)
                 Text("Read-only account data uses the user-authorized SnapTrade connection. Enter Fidelity credentials only in the approved connection flow, never in this app. Orders are placed by you at Fidelity.")
                     .font(.callout).foregroundStyle(.secondary)
-                KeychainEditor(service: "GrowthDesk.SnapTrade.ClientId", label: "Personal client ID")
-                KeychainEditor(service: "GrowthDesk.SnapTrade.ConsumerKey", label: "Personal consumer key")
+                KeychainEditor(service: "GrowthDesk.SnapTrade.ClientId", label: "Personal client ID",
+                               onSave: { Task { await backend.refreshKeychainSecrets() } })
+                KeychainEditor(service: "GrowthDesk.SnapTrade.ConsumerKey", label: "Personal consumer key",
+                               onSave: { Task { await backend.refreshKeychainSecrets() } })
                 HStack {
                     Button("Open approved connection portal") {
                         Task { if let url = await backend.connectFidelity() { NSWorkspace.shared.open(url) } }
@@ -862,6 +921,7 @@ struct TradingDashboard: View {
 private struct KeychainEditor: View {
     let service: String
     let label: String
+    var onSave: (() -> Void)? = nil
     @State private var secret = ""
     @State private var feedback = ""
 
@@ -875,6 +935,7 @@ private struct KeychainEditor: View {
                     try KeychainVault.save(service: service, value: secret)
                     secret = ""
                     feedback = "Saved in Keychain"
+                    onSave?()
                 } catch { feedback = error.localizedDescription }
             }.disabled(secret.isEmpty)
             if !feedback.isEmpty { Text(feedback).font(.caption).foregroundStyle(.secondary) }
@@ -882,22 +943,42 @@ private struct KeychainEditor: View {
     }
 }
 
-private enum KeychainVault {
+enum KeychainVault {
     static func save(service: String, value: String) throws {
-        guard !value.isEmpty else { throw BackendProblem("Enter a key before saving") }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BackendProblem("Enter a key before saving") }
         let key: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                   kSecAttrAccount as String: "GrowthDesk",
                                   kSecAttrService as String: service]
-        let update = [kSecValueData as String: Data(value.utf8)] as CFDictionary
+        let update = [kSecValueData as String: Data(trimmed.utf8)] as CFDictionary
         let existing = SecItemUpdate(key as CFDictionary, update)
         if existing == errSecSuccess { return }
         guard existing == errSecItemNotFound else {
             throw BackendProblem("Keychain could not update this API key")
         }
         var item = key
-        item[kSecValueData as String] = Data(value.utf8)
+        item[kSecValueData as String] = Data(trimmed.utf8)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw BackendProblem("Keychain could not save this API key") }
+    }
+
+    static func read(service: String) throws -> String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrAccount as String: "GrowthDesk",
+                                    kSecAttrService as String: service,
+                                    kSecReturnData as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitOne]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        if status == errSecInteractionNotAllowed {
+            throw BackendProblem("Unlock your Mac login Keychain, then reopen GrowthDesk")
+        }
+        guard status == errSecSuccess, let data = result as? Data,
+              let secret = String(data: data, encoding: .utf8), !secret.isEmpty else {
+            throw BackendProblem("GrowthDesk could not read its saved API key from macOS Keychain")
+        }
+        return secret.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

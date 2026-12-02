@@ -1,10 +1,12 @@
 import tempfile
 import unittest
+import ssl
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
-from growthdesk.brokers import AlpacaAdapter, BrokerAudit, BrokerError, FidelityReadOnlyAdapter, IBKRPaperAdapter
+from urllib.error import URLError
+from growthdesk.brokers import AlpacaAdapter, BrokerAudit, BrokerError, BrokerSecrets, FidelityReadOnlyAdapter, IBKRPaperAdapter
 from growthdesk.gate import GateEvidence
 from growthdesk.risk import RiskDecision
 
@@ -15,6 +17,37 @@ class FakeSecrets:
 
 
 class BrokerTests(unittest.TestCase):
+    def test_alpaca_distinguishes_rejected_keys_from_tls_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            audit = BrokerAudit(Path(directory) / "audit.sqlite")
+            try:
+                rejected = AlpacaAdapter(paper=True, audit=audit, secrets=FakeSecrets(),
+                                         transport=lambda *_: (401, {}))
+                with self.assertRaisesRegex(BrokerError, "keys were rejected.*HTTP 401"):
+                    rejected.account()
+                def tls_failure(*_):
+                    raise URLError(ssl.SSLCertVerificationError("certificate verify failed"))
+                offline = AlpacaAdapter(paper=True, audit=audit, secrets=FakeSecrets(),
+                                        transport=tls_failure)
+                with self.assertRaisesRegex(BrokerError, "TLS certificate verification failed"):
+                    offline.latest_iex_quote("SPY")
+                self.assertIn("TLS certificate verification failed", audit.export_csv())
+            finally:
+                audit.close()
+
+    def test_native_keychain_handoff_is_memory_only_and_replaces_old_values(self):
+        secrets = BrokerSecrets(fallback=FakeSecrets())
+        self.assertEqual(secrets.get("GrowthDesk.AlpacaPaper.Key"), "dummy-secret")
+        self.assertEqual(secrets.replace({"GrowthDesk.AlpacaPaper.Key": "sample-paper-id"}),
+                         ["GrowthDesk.AlpacaPaper.Key"])
+        self.assertEqual(secrets.get("GrowthDesk.AlpacaPaper.Key"), "sample-paper-id")
+        with self.assertRaisesRegex(BrokerError, "Save GrowthDesk.AlpacaPaper.Secret"):
+            secrets.get("GrowthDesk.AlpacaPaper.Secret")
+        secrets.replace({})
+        self.assertEqual(secrets.available(), [])
+        with self.assertRaisesRegex(BrokerError, "Invalid Keychain handoff"):
+            secrets.replace({"unapproved": "sample"})
+
     def test_alpaca_history_omits_incomplete_current_day(self):
         class DuringSession(datetime):
             @classmethod

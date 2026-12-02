@@ -7,10 +7,10 @@ struct GrowthDeskApp: App {
     var body: some Scene {
         WindowGroup("GrowthDesk") {
             TradingDashboard(backend: backend)
-                .frame(minWidth: 1050, minHeight: 700)
+                .frame(minWidth: 720, minHeight: 540)
                 .preferredColorScheme(.dark)
                 .onAppear { backend.start() }
         }
-        .defaultSize(width: 1280, height: 850)
+        .defaultSize(width: 1180, height: 800)
     }
 }

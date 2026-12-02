@@ -6,12 +6,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from html import unescape
 from pathlib import Path
 from threading import RLock
-from urllib.request import Request, urlopen
+from urllib.request import Request
 from xml.etree import ElementTree
 import json
 import os
 import re
 from uuid import uuid4
+from .net import open_https
 
 
 # Rank is a qualitative curation order for reliability and publication speed,
@@ -85,7 +86,7 @@ class FeedCache:
                 return chunk
 
         items = []
-        with urlopen(request, timeout=10) as response:
+        with open_https(request, timeout=10) as response:
             for _, item in ElementTree.iterparse(LimitedReader(response), events=("end",)):
                 if item.tag.rsplit("}", 1)[-1] != "item":
                     continue

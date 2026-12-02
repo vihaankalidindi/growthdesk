@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 from zoneinfo import ZoneInfo
 import json
 import sqlite3
 import sys
+from .net import connection_problem, open_https
 
 
 @dataclass(frozen=True)
@@ -82,18 +83,28 @@ def fetch_yahoo(symbol: str, start: int = 946684800) -> list[Bar]:
     if not re.fullmatch(r"[A-Z]{1,6}(?:[.-][A-Z]{1,2})?", symbol):
         raise ValueError("Invalid US ticker")
     end = int(datetime.now(timezone.utc).timestamp()) + 86400
-    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-           f"?period1={start}&period2={end}&interval=1d&events=div%2Csplits&includeAdjustedClose=true")
-    request = Request(url, headers={"User-Agent": "Mozilla/5.0 GrowthDesk/0.1"})
-    try:
-        with urlopen(request, timeout=20) as response:
-            payload = json.load(response)
-    except HTTPError as error:
-        code = error.code
-        error.close()
-        raise ValueError(f"Yahoo history for {symbol} returned HTTP {code}; refresh free data later") from None
-    except (URLError, TimeoutError):
-        raise ValueError(f"Yahoo history for {symbol} is unavailable; check your connection and retry") from None
+    errors = []
+    payload = None
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = (f"https://{host}/v8/finance/chart/{symbol}"
+               f"?period1={start}&period2={end}&interval=1d&events=div%2Csplits&includeAdjustedClose=true")
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0 GrowthDesk/0.1"})
+        try:
+            with open_https(request, timeout=12) as response:
+                payload = json.load(response)
+            break
+        except HTTPError as error:
+            errors.append(f"HTTP {error.code}")
+            error.close()
+        except (URLError, TimeoutError, OSError) as error:
+            errors.append(connection_problem(error))
+        except (ValueError, TypeError):
+            errors.append("invalid JSON response")
+    if payload is None:
+        if errors and all(reason == errors[0] for reason in errors) and errors[0].startswith("HTTP "):
+            raise ValueError(f"Yahoo history for {symbol} returned {errors[0]} on both hosts; refresh free data later") from None
+        detail = ", ".join(dict.fromkeys(errors)) or "empty response"
+        raise ValueError(f"Yahoo history for {symbol} is unavailable ({detail}); both Yahoo hosts failed") from None
     item = (payload.get("chart", {}).get("result") or [None])[0]
     if not item or item.get("meta", {}).get("symbol", "").upper() != symbol:
         raise ValueError(f"Yahoo did not return daily history for {symbol}")

@@ -15,6 +15,63 @@ from growthdesk.risk import RiskDecision
 
 
 class ServerTests(unittest.TestCase):
+    def test_paper_connection_checks_account_and_market_data_without_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            try:
+                with patch("growthdesk.server.AlpacaAdapter") as adapter:
+                    adapter.return_value.account.return_value = {"id": "paper"}
+                    adapter.return_value.latest_iex_quote.side_effect = BrokerError(
+                        "Alpaca market data is unreachable (DNS lookup failed)")
+                    result = service.paper_connection_status()
+                    self.assertTrue(result["checks"]["account"]["connected"])
+                    self.assertFalse(result["checks"]["market_data"]["connected"])
+                    adapter.return_value.submit_long_bracket.assert_not_called()
+            finally:
+                service.close()
+
+    def test_historical_scenario_uses_cached_bars_without_live_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            bars = [Bar((date(2023, 1, 1) + timedelta(days=index)).isoformat(),
+                        100, 101, 99, 100 + index * 0.01, 2_000_000)
+                    for index in range(450)]
+            try:
+                for symbol in ("SPY", "QQQ", "AAPL"):
+                    service.market.put(symbol, bars, "cached adjusted history")
+                with patch("growthdesk.server.fetch_yahoo") as yahoo, \
+                     patch("growthdesk.server.AlpacaAdapter") as alpaca:
+                    report = service.run_scenario("AAPL")
+                    self.assertEqual(report["paths"], 500)
+                    self.assertEqual(report["data_provider"]["AAPL"], "cached adjusted history")
+                    yahoo.assert_not_called()
+                    alpaca.assert_not_called()
+            finally:
+                service.close()
+
+    def test_scenario_fallback_fetches_only_missing_ticker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            bars = [Bar((date(2023, 1, 1) + timedelta(days=index)).isoformat(),
+                        100, 101, 99, 100 + index * 0.01, 2_000_000)
+                    for index in range(450)]
+            try:
+                for symbol in ("SPY", "QQQ"):
+                    service.market.put(symbol, bars, "cached adjusted history")
+                with patch("growthdesk.server.fetch_yahoo", side_effect=ValueError("Yahoo offline")) as yahoo, \
+                     patch("growthdesk.server.AlpacaAdapter") as alpaca:
+                    alpaca.return_value.historical_iex_bars.return_value = bars
+                    report = service.run_scenario("AAPL")
+                    self.assertEqual(report["paths"], 500)
+                    yahoo.assert_called_once_with("AAPL")
+                    alpaca.return_value.historical_iex_bars.assert_called_once_with("AAPL")
+                    self.assertIn("Alpaca IEX", report["data_provider"]["AAPL"])
+            finally:
+                service.close()
+
     def test_yahoo_failure_falls_back_to_free_alpaca_history(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -135,6 +192,15 @@ class ServerTests(unittest.TestCase):
                                           data=json.dumps({"sections": ["results"]}).encode())
                 preview = json.load(urlopen(prepare_request))
                 self.assertIn("results", preview["preview"])
+                handoff = Request(base + "/broker/keys", method="POST",
+                                  headers={"Authorization": "Bearer " + "x" * 40,
+                                           "Content-Type": "application/json"},
+                                  data=json.dumps({"values": {
+                                      "GrowthDesk.AlpacaPaper.Key": "sample-paper-id"}}).encode())
+                handoff_result = json.load(urlopen(handoff))
+                self.assertEqual(handoff_result["available"], ["GrowthDesk.AlpacaPaper.Key"])
+                self.assertNotIn("sample-paper-id", json.dumps(handoff_result))
+                self.assertNotIn("sample-paper-id", service.settings.export_events())
                 request = Request(base + "/settings", method="POST",
                                   headers={"Authorization": "Bearer " + "x" * 40,
                                            "Content-Type": "application/json"},

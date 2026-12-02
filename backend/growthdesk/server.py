@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 import json
 import os
 import unittest
-from .brokers import AlpacaAdapter, BrokerAudit, BrokerError, FidelityReadOnlyAdapter, IBKRPaperAdapter
-from .data import MarketStore, app_data_dir, load_universe
+from .brokers import AlpacaAdapter, BrokerAudit, BrokerError, BrokerSecrets, FidelityReadOnlyAdapter, IBKRPaperAdapter
+from .data import MarketStore, app_data_dir, fetch_yahoo, load_universe
 from .paper import PaperJournal
 from .paper_replay import run_historical_paper, atr
 from .ollama import OllamaLocal
@@ -37,6 +37,7 @@ class Service:
         self.market = MarketStore(data_dir / "market.sqlite")
         self.paper = PaperJournal(data_dir / "paper.sqlite")
         self.audit = BrokerAudit(data_dir / "broker_audit.sqlite")
+        self.broker_secrets = BrokerSecrets()
         suite = unittest.TestLoader().discover(str(tests_dir), pattern="test_risk.py")
         risk_ok = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite).wasSuccessful()
         self.settings = SettingsStore(data_dir / "settings.sqlite", risk_tests_passed=risk_ok)
@@ -75,6 +76,25 @@ class Service:
                 "fidelity": "read-only through approved SnapTrade Personal connection; orders manual",
                 "alpaca_paper": "connect with keys stored in macOS Keychain",
                 "ibkr_paper": "requires authenticated local Client Portal Gateway"}
+
+    def load_broker_secrets(self, values: dict):
+        names = self.broker_secrets.replace(values)
+        self.settings.log("keychain_handoff", "Native app passed broker keys to local service memory",
+                          {"services": names})
+        return {"available": names, "note": "Keys remain in memory and are not returned or written to logs"}
+
+    def paper_connection_status(self):
+        adapter = AlpacaAdapter(paper=True, audit=self.audit, secrets=self.broker_secrets)
+        checks = {}
+        for name, check in (("account", adapter.account),
+                            ("market_data", lambda: adapter.latest_iex_quote("SPY"))):
+            try:
+                check()
+                checks[name] = {"connected": True, "message": "Connected"}
+            except BrokerError as error:
+                checks[name] = {"connected": False, "message": str(error)}
+        return {"checks": checks, "available_key_names": self.broker_secrets.available(),
+                "note": "Account and market-data access are checked separately. No order is placed."}
 
     def research(self):
         path = self.reports / "backtests.json"
@@ -134,13 +154,38 @@ class Service:
             raise ValueError("Enter a US stock or ETF ticker with 1–6 letters")
         symbol = symbol.upper()
         symbols = list(dict.fromkeys(("SPY", "QQQ", symbol)))
-        histories = self._market_histories(symbols, require_current=True)
+        histories = self._scenario_histories(symbols)
         report = run_scenarios(histories, symbol)
-        report["data_provider"] = self.market.source(symbol)[0]
+        report["data_provider"] = {name: self.market.source(name)[0] for name in symbols}
+        report["data_age_days"] = (date.today() - date.fromisoformat(report["as_of"])).days
         self.scenario_report = report
         self.settings.log("scenario_run", "Ran historical paper-only scenarios",
                           {"symbol": symbol, "as_of": report["as_of"], "paths": report["paths"]})
         return report
+
+    def _scenario_histories(self, symbols: list[str]):
+        """Historical-only data: preserve usable cache and fall back per symbol."""
+        histories = {}
+        for symbol in symbols:
+            bars = self.market.get(symbol)
+            if len(bars) < 400:
+                try:
+                    bars = fetch_yahoo(symbol)
+                    self.market.put(symbol, bars, "Yahoo Finance chart, dividend-adjusted")
+                except ValueError as yahoo_error:
+                    self.settings.log("scenario_fallback", "Yahoo history unavailable; trying Alpaca IEX",
+                                      {"symbol": symbol})
+                    try:
+                        bars = AlpacaAdapter(paper=True, audit=self.audit,
+                                             secrets=self.broker_secrets).historical_iex_bars(symbol)
+                        self.market.put(symbol, bars, "Alpaca IEX daily, all adjustments (single exchange)")
+                    except BrokerError as alpaca_error:
+                        raise ValueError(
+                            f"No historical data for {symbol}. {yahoo_error}. "
+                            f"Alpaca fallback: {alpaca_error}. "
+                            "Check the paper connection in Brokers, or retry when data is available.") from None
+            histories[symbol] = bars
+        return histories
 
     def scenario_status(self):
         return self.scenario_report or {"message": "Run a historical scenario test from Local AI."}
@@ -249,7 +294,7 @@ class Service:
                 "cash": account.cash, "halted": account.halted}
 
     def _alpaca_iex_histories(self, symbols: list[str]):
-        adapter = AlpacaAdapter(paper=True, audit=self.audit)
+        adapter = AlpacaAdapter(paper=True, audit=self.audit, secrets=self.broker_secrets)
         histories = {symbol: adapter.historical_iex_bars(symbol) for symbol in symbols}
         for symbol, bars in histories.items():
             self.market.put(symbol, bars, "Alpaca IEX daily, all adjustments (single exchange)")
@@ -354,7 +399,7 @@ class Service:
         config = self.settings.get()
         name, mode = config["broker"], config["mode"]
         if name == "alpaca":
-            adapter = AlpacaAdapter(paper=mode == "paper", audit=self.audit)
+            adapter = AlpacaAdapter(paper=mode == "paper", audit=self.audit, secrets=self.broker_secrets)
             return {"broker": name, "mode": mode, "account": adapter.account(),
                     "positions": adapter.positions(), "orders": adapter.orders()}
         if name == "ibkr":
@@ -363,7 +408,7 @@ class Service:
             adapter = IBKRPaperAdapter(self.audit, config["ibkr_paper_account_id"])
             return {"broker": name, "mode": "paper", "account": adapter.account(),
                     "positions": adapter.positions(), "orders": adapter.orders()}
-        adapter = FidelityReadOnlyAdapter(self.audit)
+        adapter = FidelityReadOnlyAdapter(self.audit, secrets=self.broker_secrets)
         holdings = []
         for group in adapter.positions():
             payload = group["positions"]
@@ -403,7 +448,7 @@ class Service:
         if not target:
             raise ValueError("Dual momentum currently targets cash; no entry is proposed")
         symbol = next(iter(target))
-        adapter = AlpacaAdapter(paper=mode == "paper", audit=self.audit)
+        adapter = AlpacaAdapter(paper=mode == "paper", audit=self.audit, secrets=self.broker_secrets)
         quote_payload = adapter.latest_iex_quote(symbol)
         quote = quote_payload.get("quote") or {}
         bid, ask = float(quote.get("bp") or 0), float(quote.get("ap") or 0)
@@ -506,7 +551,7 @@ class Service:
                 raise
 
     def sync_alpaca_paper(self):
-        adapter = AlpacaAdapter(paper=True, audit=self.audit)
+        adapter = AlpacaAdapter(paper=True, audit=self.audit, secrets=self.broker_secrets)
         account = adapter.account()
         orders = adapter.orders()
         histories = self._market_histories(["SPY"], refresh=True)
@@ -550,7 +595,7 @@ class Service:
             self.settings.record_risk_breach(day, "etfs", state.halt_reason or "Daily loss cap reached")
 
     def sync_alpaca_live(self):
-        adapter = AlpacaAdapter(paper=False, audit=self.audit)
+        adapter = AlpacaAdapter(paper=False, audit=self.audit, secrets=self.broker_secrets)
         account = adapter.account()
         orders = adapter.orders()
         with self.lock:
@@ -570,7 +615,8 @@ class Service:
         if not acknowledged:
             raise ValueError("Review the broker account before re-enabling entries")
         mode = self.settings.get()["mode"]
-        account = AlpacaAdapter(paper=mode == "paper", audit=self.audit).account()
+        account = AlpacaAdapter(paper=mode == "paper", audit=self.audit,
+                                secrets=self.broker_secrets).account()
         return self.settings.review_and_resume(mode, float(account["equity"]), acknowledged)
 
 
@@ -610,14 +656,15 @@ class Handler(BaseHTTPRequestHandler):
                     "/paper/detail": self.service.paper_detail,
                     "/ollama/status": self.service.ollama_status,
                     "/ollama/result": self.service.ollama_result,
+                    "/broker/keys-status": lambda: {"available": self.service.broker_secrets.available()},
                     "/feeds": self.service.feeds_status,
                     "/scenario": self.service.scenario_status,
                     "/orders": lambda: {"orders": self.service.settings.proposals()},
                     "/fidelity/signal": self.service.manual_fidelity_signal,
-                    "/fidelity/account": lambda: FidelityReadOnlyAdapter(self.service.audit).account(),
-                    "/fidelity/positions": lambda: FidelityReadOnlyAdapter(self.service.audit).positions(),
-                    "/fidelity/balances": lambda: FidelityReadOnlyAdapter(self.service.audit).balances(),
-                    "/fidelity/transactions": lambda: FidelityReadOnlyAdapter(self.service.audit).transactions(),
+                    "/fidelity/account": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).account(),
+                    "/fidelity/positions": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).positions(),
+                    "/fidelity/balances": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).balances(),
+                    "/fidelity/transactions": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).transactions(),
                 }
                 if path == "/events.csv":
                     self._send(200, self.service.settings.export_events(), "text/csv")
@@ -655,6 +702,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.replay(body.get("confirm_reset") is True))
             elif path == "/paper/sync":
                 self._send(200, self.service.sync_alpaca_paper())
+            elif path == "/broker/keys":
+                self._send(200, self.service.load_broker_secrets(body.get("values")))
+            elif path == "/broker/check-paper":
+                self._send(200, self.service.paper_connection_status())
             elif path == "/feeds/refresh":
                 self._send(200, self.service.refresh_feeds())
             elif path == "/scenario/run":
@@ -679,7 +730,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/orders/approve":
                 self._send(200, self.service.approve_alpaca_order(body.get("id", "")))
             elif path == "/fidelity/connect":
-                self._send(200, {"url": FidelityReadOnlyAdapter(self.service.audit).connection_url()})
+                self._send(200, {"url": FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).connection_url()})
             else:
                 self._send(404, {"error": "Unknown local route"})
         except (ValueError, BrokerError) as error:

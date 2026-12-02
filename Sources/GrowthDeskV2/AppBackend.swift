@@ -13,6 +13,9 @@ final class AppBackend: ObservableObject {
     @Published var fidelitySignal: [String: Any] = [:]
     @Published var orders: [[String: Any]] = []
     @Published var brokerSnapshot: [String: Any] = [:]
+    @Published var brokerKeyStatus: [String: Any] = [:]
+    @Published var paperConnection: [String: Any] = [:]
+    @Published var brokerNotice = ""
     @Published var forwardSummary: [String: Any] = [:]
     @Published var forwardReport: [String: Any] = [:]
     @Published var ollamaStatus: [String: Any] = [:]
@@ -21,6 +24,8 @@ final class AppBackend: ObservableObject {
     @Published var feedStatus: [String: Any] = [:]
     @Published var scenario: [String: Any] = [:]
     @Published var localAINotice = ""
+    @Published var scenarioNotice = ""
+    @Published var scenarioIsError = false
     @Published var ollamaNotice = ""
     @Published var ollamaBusy = false
     @Published var message = "Starting local service…"
@@ -73,6 +78,8 @@ final class AppBackend: ObservableObject {
                 for _ in 0..<30 {
                     do {
                         try await refresh()
+                        do { try await syncKeychainSecrets() }
+                        catch { brokerNotice = error.localizedDescription }
                         message = "Local service connected"
                         return
                     } catch {
@@ -172,6 +179,7 @@ final class AppBackend: ObservableObject {
     @MainActor
     func syncPaper() async {
         await perform {
+            try await syncKeychainSecrets()
             let result = try await request("/paper/sync", method: "POST", body: [:])
             gate = object(result, "forward_gate")
             riskStatus = object(result, "risk")
@@ -193,6 +201,7 @@ final class AppBackend: ObservableObject {
     @MainActor
     func syncLive() async {
         await perform {
+            try await syncKeychainSecrets()
             let result = try await request("/live/sync", method: "POST", body: [:])
             gate = object(result, "forward_gate")
             riskStatus = object(result, "risk")
@@ -217,6 +226,7 @@ final class AppBackend: ObservableObject {
         orderNotice = "Checking the trading window, market data, broker account, and risk limits…"
         defer { busy = false }
         do {
+            try await syncKeychainSecrets()
             let result = try await request("/orders/propose", method: "POST", body: [:])
             orders = try await orderList()
             orderNotice = text(result, "status", fallback: "Order proposal prepared")
@@ -235,6 +245,7 @@ final class AppBackend: ObservableObject {
         orderNotice = "Checking the proposal again before sending it to Alpaca…"
         defer { busy = false }
         do {
+            try await syncKeychainSecrets()
             let result = try await request("/orders/approve", method: "POST", body: ["id": id])
             orders = try await orderList()
             orderNotice = text(result, "status", fallback: "Broker order submitted")
@@ -257,6 +268,7 @@ final class AppBackend: ObservableObject {
     @MainActor
     func loadBrokerSnapshot() async {
         await perform {
+            try await syncKeychainSecrets()
             brokerSnapshot = try await request("/broker/snapshot", method: "POST", body: [:])
             message = "Broker account snapshot loaded"
         }
@@ -335,13 +347,17 @@ final class AppBackend: ObservableObject {
 
     @MainActor
     func runScenario(_ symbol: String) async {
-        localAINotice = "Loading history and running 500 local scenarios…"
+        scenarioIsError = false
+        scenarioNotice = "Loading history and running 500 local scenarios…"
         do {
+            do { try await syncKeychainSecrets() }
+            catch { brokerNotice = error.localizedDescription }
             scenario = try await request("/scenario/run", method: "POST", body: ["symbol": symbol])
             ollamaPrepared = [:]
-            localAINotice = "Historical scenarios finished. No trade was proposed or placed."
+            scenarioNotice = "Historical scenarios finished. No trade was proposed or placed."
         } catch {
-            localAINotice = error.localizedDescription
+            scenarioIsError = true
+            scenarioNotice = error.localizedDescription
         }
     }
 
@@ -425,6 +441,7 @@ final class AppBackend: ObservableObject {
     @MainActor
     func connectFidelity() async -> URL? {
         do {
+            try await syncKeychainSecrets()
             let response = try await request("/fidelity/connect", method: "POST", body: [:])
             return URL(string: text(response, "url"))
         } catch {
@@ -436,6 +453,7 @@ final class AppBackend: ObservableObject {
     @MainActor
     func loadFidelity() async {
         await perform {
+            try await syncKeychainSecrets()
             fidelity = try await request("/fidelity/account")
             message = "Fidelity account information loaded through SnapTrade"
         }
@@ -450,8 +468,51 @@ final class AppBackend: ObservableObject {
     }
 
     @MainActor
+    func syncKeychainSecrets() async throws {
+        let services = ["GrowthDesk.AlpacaPaper.Key", "GrowthDesk.AlpacaPaper.Secret",
+                        "GrowthDesk.AlpacaLive.Key", "GrowthDesk.AlpacaLive.Secret",
+                        "GrowthDesk.SnapTrade.ClientId", "GrowthDesk.SnapTrade.ConsumerKey"]
+        var values: [String: String] = [:]
+        for service in services {
+            if let secret = try KeychainVault.read(service: service) {
+                values[service] = secret
+            }
+        }
+        brokerKeyStatus = try await request("/broker/keys", method: "POST", body: ["values": values])
+        let available = brokerKeyStatus["available"] as? [String] ?? []
+        brokerNotice = (available.contains("GrowthDesk.AlpacaPaper.Key") &&
+                        available.contains("GrowthDesk.AlpacaPaper.Secret"))
+            ? "Paper key ID and secret are available to the local service. Use Test paper connection to check Alpaca."
+            : "Save both Alpaca paper keys, then test the connection."
+    }
+
+    @MainActor
+    func refreshKeychainSecrets() async {
+        do { try await syncKeychainSecrets() }
+        catch { brokerNotice = error.localizedDescription }
+    }
+
+    @MainActor
+    func checkPaperConnection() async {
+        paperConnection = [:]
+        brokerNotice = "Checking the Alpaca paper account and market-data endpoints…"
+        do {
+            try await syncKeychainSecrets()
+            paperConnection = try await request("/broker/check-paper", method: "POST", body: [:])
+            let checks = object(paperConnection, "checks")
+            brokerNotice = (flag(object(checks, "account"), "connected") &&
+                            flag(object(checks, "market_data"), "connected"))
+                ? "Paper account and market data both connected."
+                : "A connection check failed. Read the two results below."
+        } catch {
+            brokerNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
+        request.timeoutInterval = 120
         request.httpMethod = method
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         if let body {

@@ -15,6 +15,7 @@ python3 -m PyInstaller --noconfirm --clean --onedir \
     --name GrowthDeskService --paths backend \
     --add-data "$project_dir/backend/tests:tests" \
     --collect-all snaptrade_client \
+    --collect-data certifi \
     --distpath "$project_dir/.release-build/dist" \
     --workpath "$project_dir/.release-build/work" \
     --specpath "$project_dir/.release-build" \

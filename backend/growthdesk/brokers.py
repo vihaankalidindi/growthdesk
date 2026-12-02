@@ -17,8 +17,10 @@ import sqlite3
 import subprocess
 import sys
 import time
+from threading import RLock
 from .gate import GateEvidence, auto_gate, live_gate
 from .data import Bar
+from .net import connection_problem, open_https
 from .risk import RiskDecision
 
 
@@ -39,6 +41,44 @@ class KeychainSecrets:
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             raise BrokerError(f"Add {service} to macOS Keychain before connecting") from None
         return result.stdout.decode().strip()
+
+
+class BrokerSecrets:
+    """Keys handed to the local service by its native Keychain-owning Mac app."""
+
+    SERVICES = frozenset({
+        "GrowthDesk.AlpacaPaper.Key", "GrowthDesk.AlpacaPaper.Secret",
+        "GrowthDesk.AlpacaLive.Key", "GrowthDesk.AlpacaLive.Secret",
+        "GrowthDesk.SnapTrade.ClientId", "GrowthDesk.SnapTrade.ConsumerKey",
+    })
+
+    def __init__(self, fallback=None):
+        self.fallback = fallback or KeychainSecrets()
+        self.lock = RLock()
+        self.values: dict[str, str] = {}
+        self.received_from_app = False
+
+    def replace(self, values: dict) -> list[str]:
+        if (not isinstance(values, dict) or
+            any(service not in self.SERVICES or not isinstance(secret, str) or
+                not secret.strip() or len(secret) > 1024 for service, secret in values.items())):
+            raise BrokerError("Invalid Keychain handoff; save keys in the Brokers page")
+        with self.lock:
+            self.values = {service: secret.strip() for service, secret in values.items()}
+            self.received_from_app = True
+            return sorted(self.values)
+
+    def available(self) -> list[str]:
+        with self.lock:
+            return sorted(self.values)
+
+    def get(self, service: str) -> str:
+        with self.lock:
+            if service in self.values:
+                return self.values[service]
+            if self.received_from_app:
+                raise BrokerError(f"Save {service} in GrowthDesk Brokers before connecting")
+        return self.fallback.get(service)
 
 
 class BrokerAudit:
@@ -106,7 +146,7 @@ class AlpacaAdapter(BrokerAdapter):
         body = json.dumps(payload).encode() if payload is not None else None
         request = Request(url, data=body, headers=headers, method=method)
         try:
-            with urlopen(request, timeout=10) as response:
+            with open_https(request, timeout=10) as response:
                 raw = response.read(2_000_000)
                 return response.status, json.loads(raw) if raw else {}
         except HTTPError as error:
@@ -122,12 +162,16 @@ class AlpacaAdapter(BrokerAdapter):
                                   "response received" if status < 400 else "broker rejected request")
                 if status < 400:
                     return result
+                if status in (401, 403):
+                    raise BrokerError(f"{self.name} keys were rejected by Alpaca (HTTP {status}); verify the paper/live key pair in Brokers")
                 if status not in (429, 500, 502, 503, 504) or attempt + 1 == max_attempts:
                     raise BrokerError(f"{self.name} returned HTTP {status}")
             except (OSError, URLError, TimeoutError, ValueError, TypeError) as error:
-                self.audit.record(self.name, method, path, "transport_error", type(error).__name__)
+                problem = connection_problem(error)
+                self.audit.record(self.name, method, path, "transport_error", problem)
                 if attempt + 1 == max_attempts:
-                    raise BrokerError(f"{self.name} is unavailable; check broker status before retrying") from None
+                    target = "Alpaca market data" if base == self.DATA_BASE else "Alpaca account API"
+                    raise BrokerError(f"{target} is unreachable ({problem}); check Mac network access and broker status") from None
             if method == "GET":
                 time.sleep(0.2 * (attempt + 1))
         raise BrokerError("Broker request failed")

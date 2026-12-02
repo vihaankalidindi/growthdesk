@@ -19,7 +19,7 @@ jobs:
           python-version: '3.12'
           architecture: arm64
       - name: Install free packaging tools
-        run: python3 -m pip install 'pyinstaller==6.22.3' 'snaptrade-python-sdk==13.4.12'
+        run: python3 -m pip install 'pyinstaller==6.22.3' 'snaptrade-python-sdk==13.4.12' certifi
       - name: Build self-contained Apple Silicon app
         run: bash Scripts/build-release-macos.sh
       - name: Upload Mac installers
@@ -41,4 +41,4 @@ jobs:
             dist/GrowthDesk-Apple-Silicon.zip \
             --target "$GITHUB_SHA" \
             --title "GrowthDesk $version Alpha for Apple Silicon" \
-            --notes "Paper-first preview. Download the PKG installer, then Control-click and choose Open if macOS asks. The ZIP containing GrowthDesk.app is also available. This build includes its Python service; Python and Xcode are not needed on the Mac. The installer is not Apple notarized. Live trading stays locked until the forward-paper gate passes. Historical paper underperformed SPY."
+            --notes "Paper-first preview. This patch improves window resizing, historical scenarios, Mac Keychain handoff, and Alpaca paper connection diagnostics. Download the PKG installer, then Control-click and choose Open if macOS asks. The ZIP containing GrowthDesk.app is also available. Python and Xcode are not needed on the Mac. The installer is not Apple notarized. Live trading stays locked until the forward-paper gate passes. Historical paper underperformed SPY."

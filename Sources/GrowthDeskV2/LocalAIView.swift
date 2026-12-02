@@ -111,17 +111,28 @@ struct LocalAIView: View {
                     }
                 }.disabled(loadingScenario || symbol.isEmpty)
             }
+            if !backend.scenarioNotice.isEmpty {
+                Label(backend.scenarioNotice,
+                      systemImage: backend.scenarioIsError ? "exclamationmark.triangle.fill" : "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(backend.scenarioIsError ? Color.orange : Color.secondary)
+                    .textSelection(.enabled)
+            }
             if let options = backend.scenario["options"] as? [String: [String: Any]] {
                 Text("Data through \(text(backend.scenario, "as_of")) · \(text(backend.scenario, "current_regime"))")
                     .font(.caption).foregroundStyle(.secondary)
+                if (number(backend.scenario, "data_age_days") ?? 0) > 4 {
+                    Text("This is older cached history. The simulation is historical and does not use a current quote.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 ForEach(options.keys.sorted(), id: \.self) { candidate in
                     let result = options[candidate] ?? [:]
-                    HStack {
-                        Text(candidate).frame(width: 60, alignment: .leading).fontWeight(.semibold)
+                    Text(candidate).font(.callout.weight(.semibold))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], alignment: .leading) {
                         Text("Median \(percent(number(result, "median_return")))")
                         Text("Bad-tail \(percent(number(result, "tenth_percentile")))")
                         Text("Loss paths \(percent(number(result, "loss_frequency")))")
-                        Text("Median drawdown \(percent(number(result, "median_drawdown")))")
+                        Text("Drawdown \(percent(number(result, "median_drawdown")))")
                     }.font(.caption.monospacedDigit())
                 }
                 Text("Highest historical median: \(text(backend.scenario, "highest_median")). This is a comparison of simulated paths, not the best future trade.")
@@ -131,10 +142,6 @@ struct LocalAIView: View {
             } else {
                 Text(text(backend.scenario, "message", fallback: "No scenario has run yet."))
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            if !backend.localAINotice.isEmpty {
-                Text(backend.localAINotice).font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
             }
         }
     }
@@ -190,6 +197,10 @@ struct LocalAIView: View {
             }
             Text("Feed speed is the publisher's cadence, not a guaranteed delivery time. A headline is not a price signal; verify corrections at the original source.")
                 .font(.caption).foregroundStyle(.secondary)
+            if !backend.localAINotice.isEmpty {
+                Text(backend.localAINotice).font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             let backgroundError = text(backend.feedStatus, "background_error", fallback: "")
             if !backgroundError.isEmpty {
                 Text(backgroundError).font(.caption).foregroundStyle(.orange)
