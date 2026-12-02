@@ -13,6 +13,8 @@ The risk engine is Python code separate from strategy signals. It blocks and log
 
 An Alpaca ETF proposal is rechecked against a fresh quote, current account equity, open positions, and the full risk module immediately before submission. The proposal expires after ten minutes. A single unresolved entry blocks another proposal so outstanding orders do not silently reuse the same cash or risk budget.
 
+The **Positions → My portfolio risk view** is separate. It estimates the weight of manually entered holdings from public adjusted daily closes and your entered cash, then flags holdings above the configured single-position limit. It requires you to confirm that the manual position list is complete. Old or missing prices make the estimate incomplete. This view does not yet size a Fidelity order or pass a stock strategy into paper trading; always compare it with the actual Fidelity account before acting.
+
 ## Live controls
 
 Live capital and maximum acceptable loss start unset. The live gate is detailed in the User guide. A maximum acceptable loss creates a persistent floor from the account equity observed when live monitoring begins. If it is reached, new entries halt. A configured capital amount also caps order size, even if the broker account holds more money. The tool cannot ring-fence a subaccount or force a broker to honor a loss ceiling after a gap.

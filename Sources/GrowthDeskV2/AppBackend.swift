@@ -21,13 +21,24 @@ final class AppBackend: ObservableObject {
     @Published var ollamaStatus: [String: Any] = [:]
     @Published var ollamaResult: [String: Any] = [:]
     @Published var ollamaPrepared: [String: Any] = [:]
+    @Published var modelNotes: [[String: Any]] = []
+    @Published var modelNoteNotice = ""
     @Published var feedStatus: [String: Any] = [:]
     @Published var scenario: [String: Any] = [:]
+    @Published var stockResearch: [String: Any] = [:]
     @Published var localAINotice = ""
     @Published var scenarioNotice = ""
     @Published var scenarioIsError = false
+    @Published var stockNotice = ""
+    @Published var stockBusy = false
+    @Published var manualHoldings: [[String: Any]] = []
+    @Published var manualHoldingsRisk: [String: Any] = [:]
+    @Published var manualHoldingsNotice = ""
+    @Published var manualHoldingsBusy = false
     @Published var ollamaNotice = ""
     @Published var ollamaBusy = false
+    @Published var pendingAIQuestion = ""
+    @Published var pendingAIPreviewSections: [String] = []
     @Published var message = "Starting local service…"
     @Published var orderNotice = ""
     @Published var orderNoticeIsError = false
@@ -291,9 +302,13 @@ final class AppBackend: ObservableObject {
         do {
             feedStatus = try await request("/feeds")
             scenario = try await request("/scenario")
+            stockResearch = try await request("/stocks")
+            let notes = try await request("/ollama/notes")
+            modelNotes = notes["notes"] as? [[String: Any]] ?? []
         } catch {
             localAINotice = error.localizedDescription
         }
+        await loadManualHoldings()
         await checkOllama()
     }
 
@@ -358,6 +373,125 @@ final class AppBackend: ObservableObject {
         } catch {
             scenarioIsError = true
             scenarioNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func saveStockWatchlist(_ symbols: [String]) async -> Bool {
+        do {
+            let response = try await request("/settings", method: "POST",
+                                             body: ["path": "stock_watchlist", "value": symbols])
+            settings = object(response, "settings")
+            stockResearch = try await request("/stocks")
+            ollamaPrepared = [:]
+            stockNotice = "Saved \(symbols.count) tickers on this Mac. Run the comparison when ready."
+            return true
+        } catch {
+            stockNotice = error.localizedDescription
+            return false
+        }
+    }
+
+    @MainActor
+    func compareStockWatchlist() async {
+        let symbols = settings["stock_watchlist"] as? [String] ?? []
+        guard !symbols.isEmpty else {
+            stockNotice = "Add at least one ticker first."
+            return
+        }
+        stockBusy = true
+        stockNotice = "Loading public daily history and comparing the same 500 paths…"
+        defer { stockBusy = false }
+        do {
+            stockResearch = try await request("/stocks/compare", method: "POST", body: [:])
+            ollamaPrepared = [:]
+            stockNotice = "Compared \(symbols.count) tickers. Research only; no order was created."
+        } catch {
+            stockNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func loadManualHoldings() async {
+        do {
+            let response = try await request("/holdings/manual")
+            manualHoldings = response["holdings"] as? [[String: Any]] ?? []
+            settings = try await request("/settings")
+            manualHoldingsRisk = try await request("/holdings/manual/risk")
+        } catch {
+            manualHoldingsNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func addManualHolding(symbol: String, quantity: String, acquiredOn: String) async -> Bool {
+        manualHoldingsBusy = true
+        defer { manualHoldingsBusy = false }
+        do {
+            _ = try await request("/holdings/manual/add", method: "POST",
+                                  body: ["symbol": symbol.uppercased().trimmingCharacters(in: .whitespacesAndNewlines),
+                                         "quantity": quantity.trimmingCharacters(in: .whitespacesAndNewlines),
+                                         "acquired_on": acquiredOn.trimmingCharacters(in: .whitespacesAndNewlines)])
+            await loadManualHoldings()
+            manualHoldingsNotice = "Saved privately on this Mac. Ollama does not receive your holdings."
+            return true
+        } catch {
+            manualHoldingsNotice = error.localizedDescription
+            return false
+        }
+    }
+
+    @MainActor
+    func removeManualHolding(_ id: String) async {
+        manualHoldingsBusy = true
+        defer { manualHoldingsBusy = false }
+        do {
+            _ = try await request("/holdings/manual/remove", method: "POST", body: ["id": id])
+            await loadManualHoldings()
+            manualHoldingsNotice = "Manual holding removed."
+        } catch {
+            manualHoldingsNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func saveManualCash(_ amount: Double) async {
+        do {
+            let response = try await request("/settings", method: "POST",
+                                             body: ["path": "manual_cash", "value": amount])
+            settings = object(response, "settings")
+            manualHoldingsRisk = try await request("/holdings/manual/risk")
+            manualHoldingsNotice = "Available cash saved locally."
+        } catch {
+            manualHoldingsNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func setManualPortfolioComplete(_ complete: Bool) async {
+        do {
+            let response = try await request("/settings", method: "POST",
+                                             body: ["path": "manual_portfolio_complete", "value": complete])
+            settings = object(response, "settings")
+            manualHoldingsRisk = try await request("/holdings/manual/risk")
+            manualHoldingsNotice = complete ? "Manual position list marked complete." :
+                                               "Manual position list marked incomplete."
+        } catch {
+            manualHoldingsNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func refreshManualHoldingsRisk() async {
+        manualHoldingsBusy = true
+        manualHoldingsNotice = "Refreshing public daily closes for your entered tickers…"
+        defer { manualHoldingsBusy = false }
+        do {
+            manualHoldingsRisk = try await request("/holdings/manual/refresh-risk", method: "POST", body: [:])
+            manualHoldingsNotice = "Exposure estimate refreshed. Compare it with Fidelity before acting."
+        } catch {
+            manualHoldingsNotice = error.localizedDescription
         }
     }
 
@@ -429,6 +563,18 @@ final class AppBackend: ObservableObject {
             }
         } catch {
             ollamaNotice = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    func saveOllamaNote() async {
+        do {
+            _ = try await request("/ollama/notes/save", method: "POST", body: [:])
+            let response = try await request("/ollama/notes")
+            modelNotes = response["notes"] as? [[String: Any]] ?? []
+            modelNoteNotice = "Saved the first 1,200 characters as a local research note. The trading rules did not change."
+        } catch {
+            modelNoteNotice = error.localizedDescription
         }
     }
 
@@ -561,3 +707,6 @@ func dollars(_ value: Double?) -> String {
     value?.formatted(.currency(code: "USD").precision(.fractionLength(0))) ?? "—"
 }
 func percent(_ value: Double?) -> String { value?.formatted(.percent.precision(.fractionLength(1))) ?? "—" }
+func metricNumber(_ value: Double?, digits: Int = 2) -> String {
+    value?.formatted(.number.precision(.fractionLength(digits))) ?? "—"
+}

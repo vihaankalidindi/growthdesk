@@ -3,7 +3,7 @@ import Charts
 import Security
 import SwiftUI
 
-private enum DeskPage: String, CaseIterable {
+enum DeskPage: String, CaseIterable {
     case overview = "Overview"
     case paper = "Paper trading"
     case positions = "Positions"
@@ -36,6 +36,7 @@ private enum Palette {
     static let panel = Color(red: 0.075, green: 0.11, blue: 0.13)
     static let mint = Color(red: 0.39, green: 0.85, blue: 0.73)
     static let orange = Color(red: 0.95, green: 0.67, blue: 0.38)
+    static let purple = Color(red: 0.70, green: 0.63, blue: 1.0)
 }
 
 private struct DeskCard<Content: View>: View {
@@ -56,13 +57,84 @@ private struct ChartPoint: Identifiable {
     let drawdown: Double
 }
 
+private struct MetricTile: View {
+    let title: String
+    let value: String
+    let icon: String
+    @State private var showingHelp = false
+
+    var body: some View {
+        Button { showingHelp = true } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label(title, systemImage: icon).foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                }.font(.callout)
+                Text(value).font(.system(size: 23, weight: .medium, design: .rounded))
+                    .monospacedDigit().foregroundStyle(.primary)
+            }
+            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.09)) }
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingHelp) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title).font(.headline)
+                Text(MetricTile.explanation(title)).font(.callout)
+                Text(MetricTile.decisionUse(title)).font(.callout).foregroundStyle(.secondary)
+                Text("One number cannot prove a strategy will work next time.")
+                    .font(.caption).foregroundStyle(Palette.orange)
+            }
+            .padding(18).frame(width: 330, alignment: .leading)
+        }
+        .accessibilityLabel("\(title): \(value). Click for explanation")
+    }
+
+    private static func explanation(_ title: String) -> String {
+        switch title {
+        case "Net Sharpe": return "Annualized return divided by the variability of returns, after modeled trading costs. Higher means more return for the volatility taken; a negative value means the strategy lost on average."
+        case "Net Sortino": return "Like Sharpe, but counts harmful downside volatility instead of all volatility. Higher can be better, but a few quiet months can make it look deceptively strong."
+        case "Profit factor": return "Total profit from completed winning trades divided by total losses from completed losing trades. Above 1 means past wins exceeded past losses; it says nothing about open positions."
+        case "Max drawdown": return "The largest fall from an earlier account peak to a later low during the measured period. It shows how deep a loss you would have had to endure."
+        case "Win rate": return "The share of completed trades that made money. A high win rate can still lose overall if losing trades are much larger."
+        case "CAGR": return "The annual growth rate that would produce the same start-to-end return if it were steady. Actual returns were not steady."
+        case "Return": return "The total change over this period after modeled costs. Compare it with SPY over the same dates and with the drawdown required to earn it."
+        case "Ending equity": return "The simulated account value at the end of the historical replay. It is not a live balance or a forecast."
+        case "Research data": return "The latest historical market date cached for research. A recent date does not mean a live quote is available."
+        case "Forward paper days": return "Distinct completed trading days observed from the Alpaca paper account. Historical replay days do not count."
+        case "Forward paper trades": return "Confirmed GrowthDesk Alpaca paper fills. Proposals and unfilled submissions do not count."
+        case "Trades": return "Number of completed sale events in the historical test. A small count makes the other metrics less reliable."
+        case "Average hold": return "Average number of trading sessions between entry and completed exit in the historical test."
+        default: return "A summary of observed or simulated performance for the displayed period."
+        }
+    }
+
+    private static func decisionUse(_ title: String) -> String {
+        switch title {
+        case "Net Sharpe", "Net Sortino": return "GrowthDesk checks risk-adjusted performance alongside drawdown and later-period results before admitting a strategy to paper. The model can explain it, but cannot change the admission rule."
+        case "Profit factor", "Win rate": return "Read this together with average win versus loss, drawdown, and number of trades. GrowthDesk does not select a trade from this figure alone."
+        case "Max drawdown": return "Compare the loss with your comfort level. GrowthDesk's separate drawdown kill switch uses actual account equity, not this backtest number."
+        default: return "Use it as context with the data dates, costs, out-of-sample test, and risk limits."
+        }
+    }
+}
+
 struct TradingDashboard: View {
     @ObservedObject var backend: AppBackend
+    @AppStorage("GrowthDeskHasSeenGuide") private var hasSeenGuide = false
     @State private var page = DeskPage.overview
     @State private var confirmReplay = false
     @State private var liveCapital = ""
     @State private var maxLoss = ""
     @State private var ibkrAccount = ""
+    @State private var holdingTicker = ""
+    @State private var holdingShares = ""
+    @State private var holdingDate = ""
+    @State private var manualCashInput = ""
+    @State private var holdingToRemove = ""
+    @State private var confirmHoldingRemoval = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -80,6 +152,12 @@ struct TradingDashboard: View {
                 }
             }
         }
+            .onAppear {
+                if !hasSeenGuide {
+                    page = .guide
+                    hasSeenGuide = true
+                }
+            }
             .background(Palette.background)
             .tint(Palette.mint)
             .confirmationDialog("Replace historical paper replay?", isPresented: $confirmReplay) {
@@ -88,6 +166,13 @@ struct TradingDashboard: View {
                 }
             } message: {
                 Text("The prior paper account and fills remain in the audit history. A new replay starts at the beginning of the selected dates.")
+            }
+            .confirmationDialog("Remove this manually entered holding?", isPresented: $confirmHoldingRemoval) {
+                Button("Remove holding", role: .destructive) {
+                    Task { await backend.removeManualHolding(holdingToRemove) }
+                }
+            } message: {
+                Text("This only removes the entry from GrowthDesk. It does not place a broker order.")
             }
     }
 
@@ -153,7 +238,7 @@ struct TradingDashboard: View {
                     case .risk: riskPage
                     case .brokers: brokersPage
                     case .journal: journalPage
-                    case .localAI: LocalAIView(backend: backend)
+                    case .localAI: LocalAIView(backend: backend, page: $page)
                     case .guide: guidePage
                     }
                 }
@@ -182,7 +267,7 @@ struct TradingDashboard: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 16) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 16)]) {
                 metric("Research data", text(backend.status, "data_as_of"), "calendar")
                 metric("Forward paper days", "\(Int(number(backend.gate, "paper_days") ?? 0)) / 60", "clock")
                 metric("Forward paper trades", "\(Int(number(backend.gate, "paper_trades") ?? 0)) / 50", "checkmark.circle")
@@ -245,10 +330,7 @@ struct TradingDashboard: View {
     }
 
     private func metric(_ label: String, _ value: String, _ icon: String) -> some View {
-        DeskCard {
-            Label(label, systemImage: icon).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 23, weight: .medium, design: .rounded)).monospacedDigit()
-        }
+        MetricTile(title: label, value: value, icon: icon)
     }
 
     private var gateReasons: [String] { backend.gate["reasons"] as? [String] ?? ["Checking gate status"] }
@@ -272,15 +354,13 @@ struct TradingDashboard: View {
                     .font(.headline).foregroundStyle(Palette.orange)
             }
             if let ending = number(backend.paper, "ending_equity") {
-                HStack(spacing: 16) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 16)]) {
                     metric("Ending equity", dollars(ending), "dollarsign.circle")
                     metric("Max drawdown", percent(number(backend.paper, "max_drawdown")), "arrow.down.right")
-                    metric("Net Sharpe", (number(backend.paper, "sharpe") ?? 0).formatted(.number.precision(.fractionLength(2))), "chart.line.uptrend.xyaxis")
-                }
-                HStack(spacing: 16) {
-                    metric("Net Sortino", (number(backend.paper, "sortino") ?? 0).formatted(.number.precision(.fractionLength(2))), "chart.bar")
+                    metric("Net Sharpe", metricNumber(number(backend.paper, "sharpe")), "chart.line.uptrend.xyaxis")
+                    metric("Net Sortino", metricNumber(number(backend.paper, "sortino")), "chart.bar")
                     metric("Win rate", percent(number(backend.paper, "win_rate")), "checkmark.circle")
-                    metric("Profit factor", (number(backend.paper, "profit_factor") ?? 0).formatted(.number.precision(.fractionLength(2))), "divide.circle")
+                    metric("Profit factor", metricNumber(number(backend.paper, "profit_factor")), "divide.circle")
                 }
                 if flag(backend.paper, "underperformed_spy") {
                     DeskCard {
@@ -291,6 +371,7 @@ struct TradingDashboard: View {
                 }
                 paperCharts
                 paperFills
+                paperDecisionNotes
             }
             DeskCard {
                 HStack {
@@ -319,12 +400,12 @@ struct TradingDashboard: View {
         return DeskCard {
             Text("Full forward paper report").font(.title3.weight(.semibold))
             Text("\(marks.count) observed paper dates · \(fills.count) confirmed broker fills")
-            HStack(spacing: 22) {
-                Text("Paper return \(percent(number(metrics, "paper_return")))")
-                Text("SPY return \(percent(number(metrics, "spy_return")))")
-                Text("Net Sharpe \((number(metrics, "paper_sharpe") ?? 0).formatted(.number.precision(.fractionLength(2))))")
-                Text("Max drawdown \(percent(number(metrics, "paper_drawdown")))")
-            }.font(.callout.monospacedDigit())
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)]) {
+                metric("Return", percent(number(metrics, "paper_return")), "chart.line.uptrend.xyaxis")
+                metric("SPY return", percent(number(metrics, "spy_return")), "chart.xyaxis.line")
+                metric("Net Sharpe", metricNumber(number(metrics, "paper_sharpe")), "waveform.path.ecg")
+                metric("Max drawdown", percent(number(metrics, "paper_drawdown")), "arrow.down.right")
+            }
             if flag(backend.forwardReport, "underperformed_spy") {
                 Text("Forward paper underperformed SPY over these dates.")
                     .foregroundStyle(Palette.orange)
@@ -335,14 +416,22 @@ struct TradingDashboard: View {
                 Chart {
                     ForEach(Array(marks.enumerated()), id: \.offset) { index, mark in
                         LineMark(x: .value("Session", index),
-                                 y: .value("Paper equity", number(mark, "equity") ?? 0))
-                            .foregroundStyle(Palette.mint)
+                                 y: .value("Equity", number(mark, "equity") ?? 0),
+                                 series: .value("Series", "Paper account"))
+                            .foregroundStyle(by: .value("Series", "Paper account"))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5))
                         LineMark(x: .value("Session", index),
-                                 y: .value("SPY buy and hold", initialEquity *
-                                           (number(mark, "spy_close") ?? initialSPY) / initialSPY))
-                            .foregroundStyle(Palette.orange)
+                                 y: .value("Equity", initialEquity *
+                                           (number(mark, "spy_close") ?? initialSPY) / initialSPY),
+                                 series: .value("Series", "SPY buy and hold"))
+                            .foregroundStyle(by: .value("Series", "SPY buy and hold"))
+                            .lineStyle(StrokeStyle(lineWidth: 2, dash: [6, 3]))
                     }
-                }.frame(height: 180)
+                }
+                .chartForegroundStyleScale(["Paper account": Palette.mint,
+                                            "SPY buy and hold": Palette.orange])
+                .chartLegend(position: .bottom, alignment: .leading)
+                .frame(height: 210)
             }
             ForEach(Array(fills.enumerated()), id: \.offset) { _, fill in
                 Text("\(text(fill, "date")) · \(text(fill, "trade_type")) · broker order \(text(fill, "broker_order_id"))")
@@ -427,6 +516,10 @@ struct TradingDashboard: View {
                         }.buttonStyle(.borderedProminent).disabled(backend.busy)
                     }
                     let response = object(row, "response")
+                    if !text(proposal, "explanation", fallback: "").isEmpty {
+                        Text(text(proposal, "explanation"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     if !response.isEmpty {
                         Text(text(response, "message")).font(.caption).foregroundStyle(.secondary)
                     }
@@ -437,6 +530,112 @@ struct TradingDashboard: View {
 
     private var positionsPage: some View {
         VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                Text("My stocks · private on this Mac").font(.title3.weight(.semibold))
+                Text("Enter a ticker, the shares you own, and when you bought them. These entries are separate from Alpaca paper positions and are never added automatically to Ollama previews. GrowthDesk does not place a Fidelity order from this list.")
+                    .font(.callout).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), spacing: 10)], alignment: .leading) {
+                    TextField("Ticker, e.g. AAPL", text: $holdingTicker)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Shares, e.g. 1.2", text: $holdingShares)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Bought MM.DD.YYYY", text: $holdingDate)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add stock") {
+                        Task {
+                            let added = await backend.addManualHolding(
+                                symbol: holdingTicker, quantity: holdingShares, acquiredOn: holdingDate)
+                            if added {
+                                holdingTicker = ""
+                                holdingShares = ""
+                                holdingDate = ""
+                            }
+                        }
+                    }.buttonStyle(.borderedProminent)
+                        .disabled(backend.manualHoldingsBusy || holdingTicker.isEmpty ||
+                                  holdingShares.isEmpty || holdingDate.isEmpty)
+                }
+                if !backend.manualHoldingsNotice.isEmpty {
+                    Text(backend.manualHoldingsNotice).font(.callout).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if backend.manualHoldings.isEmpty {
+                    Text("No manual stocks entered yet. Example: AAPL · 1.2 shares · 11.15.2026")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(Array(backend.manualHoldings.enumerated()), id: \.offset) { _, holding in
+                    let ticker = text(holding, "symbol")
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("\(ticker) · \(text(holding, "quantity")) shares · bought \(text(holding, "acquired_on"))")
+                            .font(.callout.weight(.semibold))
+                        HStack {
+                            Button("Research ticker") {
+                                let existing = backend.settings["stock_watchlist"] as? [String] ?? []
+                                page = .localAI
+                                Task {
+                                    if await backend.saveStockWatchlist(Array(Set(existing + [ticker])).sorted()) {
+                                        await backend.compareStockWatchlist()
+                                    }
+                                }
+                            }.disabled(backend.stockBusy)
+                            Button("Remove", role: .destructive) {
+                                holdingToRemove = text(holding, "id")
+                                confirmHoldingRemoval = true
+                            }.disabled(backend.manualHoldingsBusy)
+                        }.font(.callout)
+                    }
+                }
+                Text("Researching a ticker uses public market history only. Your share count and purchase date stay out of the model prompt.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            DeskCard {
+                Text("My portfolio risk view").font(.title3.weight(.semibold))
+                Text("GrowthDesk uses your entered holdings and the single-position limit in Risk & controls to estimate concentration. Enter available cash and confirm the list is complete before treating it as a whole-account estimate.")
+                    .font(.callout).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 10)], alignment: .leading) {
+                    TextField("Available cash in USD", text: $manualCashInput)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Save cash") {
+                        if let amount = Double(manualCashInput), amount >= 0 {
+                            Task { await backend.saveManualCash(amount) }
+                        } else {
+                            backend.manualHoldingsNotice = "Enter zero or a positive cash amount."
+                        }
+                    }
+                    Button("Update public closing prices") {
+                        Task { await backend.refreshManualHoldingsRisk() }
+                    }.disabled(backend.manualHoldingsBusy || backend.manualHoldings.isEmpty)
+                }
+                Toggle("This list includes every position in this account", isOn: Binding(
+                    get: { flag(backend.settings, "manual_portfolio_complete") },
+                    set: { complete in Task { await backend.setManualPortfolioComplete(complete) } }))
+                if flag(backend.manualHoldingsRisk, "complete_estimate") {
+                    Text("Estimated equity \(dollars(number(backend.manualHoldingsRisk, "estimated_equity"))) · position limit \(percent(number(backend.manualHoldingsRisk, "max_position")))")
+                        .font(.callout.weight(.semibold))
+                } else {
+                    let reasons = backend.manualHoldingsRisk["reasons"] as? [String] ?? []
+                    ForEach(reasons, id: \.self) { reason in
+                        Label(reason, systemImage: "info.circle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                let positions = backend.manualHoldingsRisk["positions"] as? [[String: Any]] ?? []
+                ForEach(Array(positions.enumerated()), id: \.offset) { _, position in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(text(position, "symbol")).font(.callout.weight(.semibold))
+                        Text("Approx. \(dollars(number(position, "estimated_value"))) · \(percent(number(position, "weight"))) of entered account")
+                        HStack {
+                            if flag(position, "stale") { Text("Old data").foregroundStyle(.orange) }
+                            if flag(position, "over_position_limit") {
+                                Text("Above limit").foregroundStyle(.orange)
+                            }
+                        }
+                    }.font(.caption)
+                }
+                Text(text(backend.manualHoldingsRisk, "note"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             DeskCard {
                 HStack {
                     Text("Broker account snapshot").font(.title3.weight(.semibold))
@@ -481,6 +680,13 @@ struct TradingDashboard: View {
                 }
             }
         }
+        .task {
+            await backend.loadManualHoldings()
+            if manualCashInput.isEmpty,
+               let saved = backend.settings["manual_cash"] as? NSNumber {
+                manualCashInput = saved.stringValue
+            }
+        }
     }
 
     private var fidelityTarget: String {
@@ -508,23 +714,29 @@ struct TradingDashboard: View {
             Text("Equity and drawdown").font(.headline)
             Chart {
                 ForEach(chartPoints) { point in
-                    LineMark(x: .value("Session", point.id), y: .value("Agent", point.equity))
-                        .foregroundStyle(Palette.mint)
+                    LineMark(x: .value("Session", point.id), y: .value("Equity", point.equity),
+                             series: .value("Series", "GrowthDesk"))
+                        .foregroundStyle(by: .value("Series", "GrowthDesk"))
+                        .lineStyle(StrokeStyle(lineWidth: 2.5))
                 }
                 ForEach(comparisonPoints("SPY")) { point in
-                    LineMark(x: .value("Session", point.id), y: .value("SPY", point.equity))
-                        .foregroundStyle(Palette.orange)
+                    LineMark(x: .value("Session", point.id), y: .value("Equity", point.equity),
+                             series: .value("Series", "SPY buy and hold"))
+                        .foregroundStyle(by: .value("Series", "SPY buy and hold"))
+                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [6, 3]))
                 }
                 ForEach(comparisonPoints("QQQ")) { point in
-                    LineMark(x: .value("Session", point.id), y: .value("QQQ", point.equity))
-                        .foregroundStyle(.blue)
+                    LineMark(x: .value("Session", point.id), y: .value("Equity", point.equity),
+                             series: .value("Series", "QQQ buy and hold"))
+                        .foregroundStyle(by: .value("Series", "QQQ buy and hold"))
+                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [2, 3]))
                 }
-            }.frame(height: 220)
-            HStack(spacing: 18) {
-                Label("Agent", systemImage: "minus").foregroundStyle(Palette.mint)
-                Label("SPY", systemImage: "minus").foregroundStyle(Palette.orange)
-                Label("QQQ", systemImage: "minus").foregroundStyle(.blue)
-            }.font(.caption)
+            }
+            .chartForegroundStyleScale(["GrowthDesk": Palette.mint,
+                                        "SPY buy and hold": Palette.orange,
+                                        "QQQ buy and hold": Palette.purple])
+            .chartLegend(position: .bottom, alignment: .leading)
+            .frame(height: 250)
             Chart(chartPoints) { point in
                 AreaMark(x: .value("Session", point.id), y: .value("Drawdown", point.drawdown))
                     .foregroundStyle(Palette.orange.opacity(0.45))
@@ -572,8 +784,42 @@ struct TradingDashboard: View {
         }
     }
 
+    private var paperDecisionNotes: some View {
+        let notes = backend.paperDetail["decision_notes"] as? [[String: Any]] ?? []
+        return DeskCard {
+            HStack {
+                Text("Decision notebook").font(.headline)
+                Spacer()
+                Button("Review with local model") {
+                    backend.pendingAIQuestion = "Review these historical paper decisions and outcomes in 2–3 simple sentences. What should be tested next, and what remains uncertain?"
+                    backend.pendingAIPreviewSections = ["lessons"]
+                    page = .localAI
+                }.disabled(notes.isEmpty)
+            }
+            Text("Each historical paper entry has a short reason. Completed exits show their realized result and a testable lesson. These notes do not change the trading rules or train the model automatically.")
+                .font(.callout).foregroundStyle(.secondary)
+            if notes.isEmpty {
+                Text("Run a historical paper replay to see decision notes.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Array(notes.suffix(12).reversed().enumerated()), id: \.offset) { _, note in
+                Divider()
+                Text("\(text(note, "date")) · \(text(note, "symbol")) · \(text(note, "kind").capitalized)")
+                    .font(.callout.weight(.semibold))
+                Text(text(note, "explanation")).font(.callout)
+                Text(text(note, "review")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var strategyPage: some View {
         VStack(alignment: .leading, spacing: 18) {
+            DeskCard {
+                Text("How your choices affect a trade").font(.headline)
+                Text("Strategy switches choose which tested rules may run. Your loss comfort, position size, and drawdown settings are in Risk & controls. The independent risk engine checks those limits before any admitted order; turning on a blocked stock strategy does not create stock orders.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Open Risk & controls") { page = .risk }
+            }
             DeskCard {
                 HStack {
                     VStack(alignment: .leading) {
@@ -608,19 +854,17 @@ struct TradingDashboard: View {
                         Text("No valid historical test is available.")
                             .foregroundStyle(Palette.orange)
                     } else {
-                        HStack(spacing: 25) {
-                            Text("Return \(percent(number(later, "total_return")))")
-                            Text("CAGR \(percent(number(later, "cagr")))")
-                            Text("Sharpe \((number(later, "sharpe") ?? 0).formatted(.number.precision(.fractionLength(2))))")
-                            Text("Sortino \((number(later, "sortino") ?? 0).formatted(.number.precision(.fractionLength(2))))")
-                            Text("Max drawdown \(percent(number(later, "max_drawdown")))")
-                        }.font(.callout.monospacedDigit())
-                        HStack(spacing: 25) {
-                            Text("Win rate \(percent(number(later, "win_rate")))")
-                            Text("Profit factor \((number(later, "profit_factor") ?? 0).formatted(.number.precision(.fractionLength(2))))")
-                            Text("Trades \(Int(number(later, "trades") ?? 0))")
-                            Text("Average hold \((number(later, "average_holding_sessions") ?? 0).formatted(.number.precision(.fractionLength(1)))) sessions")
-                        }.font(.callout.monospacedDigit())
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 12)]) {
+                            metric("Return", percent(number(later, "total_return")), "chart.line.uptrend.xyaxis")
+                            metric("CAGR", percent(number(later, "cagr")), "calendar")
+                            metric("Net Sharpe", metricNumber(number(later, "sharpe")), "waveform.path.ecg")
+                            metric("Net Sortino", metricNumber(number(later, "sortino")), "chart.bar")
+                            metric("Max drawdown", percent(number(later, "max_drawdown")), "arrow.down.right")
+                            metric("Win rate", percent(number(later, "win_rate")), "checkmark.circle")
+                            metric("Profit factor", metricNumber(number(later, "profit_factor")), "divide.circle")
+                            metric("Trades", "\(Int(number(later, "trades") ?? 0))", "number")
+                            metric("Average hold", "\(metricNumber(number(later, "average_holding_sessions"), digits: 1)) sessions", "clock")
+                        }
                         let stress = object(item, "stress")
                         Text("Calendar stress returns: 2008 \(percent(number(stress, "2008"))) · 2020 \(percent(number(stress, "2020"))) · 2022 \(percent(number(stress, "2022")))")
                             .font(.caption).foregroundStyle(.secondary)
@@ -890,32 +1134,7 @@ struct TradingDashboard: View {
         } catch { backend.message = error.localizedDescription }
     }
 
-    private var guidePage: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ForEach(["USER_GUIDE", "STRATEGIES", "LOCAL_AI", "RISK", "TROUBLESHOOTING"], id: \.self) { name in
-                DeskCard {
-                    Text(name.replacingOccurrences(of: "_", with: " ").capitalized)
-                        .font(.title3.weight(.semibold))
-                    let markdown = guideText(name)
-                    if let rendered = try? AttributedString(markdown: markdown) {
-                        Text(rendered).textSelection(.enabled)
-                    } else {
-                        Text(markdown).textSelection(.enabled)
-                    }
-                }
-            }
-        }
-    }
-
-    private func guideText(_ name: String) -> String {
-        let packaged = Bundle.main.resourceURL?.appendingPathComponent("docs/\(name).md")
-        let source = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("docs/\(name).md")
-        return (try? String(contentsOf: packaged ?? source, encoding: .utf8))
-            ?? (try? String(contentsOf: source, encoding: .utf8))
-            ?? "This guide was not bundled. Rebuild the app with Scripts/build-macos.sh."
-    }
+    private var guidePage: some View { GrowthGuideView(backend: backend, page: $page) }
 }
 
 private struct KeychainEditor: View {

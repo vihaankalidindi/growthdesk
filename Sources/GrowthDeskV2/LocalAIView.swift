@@ -21,30 +21,40 @@ private struct ShareSection: Identifiable {
 
 struct LocalAIView: View {
     @ObservedObject var backend: AppBackend
+    @Binding var page: DeskPage
     @State private var selectedModel = ""
     @State private var question = ""
     @State private var symbol = "SPY"
+    @State private var stockInput = ""
     @State private var selectedSections: Set<String> = []
     @State private var confirmShare = false
     @State private var loadingFeeds = false
     @State private var loadingScenario = false
 
     private let sectionLabels: [ShareSection] = [
-        ShareSection(id: "results", label: "Existing research and paper results"),
-        ShareSection(id: "scenario", label: "Latest historical scenario comparison and price closes"),
-        ShareSection(id: "feeds", label: "Selected source headlines")
+        ShareSection(id: "stocks", label: "Public price history and stock comparison (no holdings)"),
+        ShareSection(id: "results", label: "Strategy research and historical simulation (no account data)"),
+        ShareSection(id: "scenario", label: "Latest single-ticker historical scenarios"),
+        ShareSection(id: "lessons", label: "Historical paper decision notes (no personal holdings)"),
+        ShareSection(id: "feeds", label: "Selected public source headlines")
     ]
 
     private var models: [String] { backend.ollamaStatus["models"] as? [String] ?? [] }
     private var sources: [[String: Any]] { backend.feedStatus["sources"] as? [[String: Any]] ?? [] }
     private var enabledSources: [String] { backend.settings["ai_sources"] as? [String] ?? [] }
     private var shareID: String { text(backend.ollamaPrepared, "id", fallback: "") }
+    private var typedSymbols: [String] {
+        let pieces = stockInput.split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .map { $0.uppercased() }
+        var seen = Set<String>()
+        return pieces.filter { seen.insert($0).inserted }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             AICard {
                 Text("Local assistant").font(.title3.weight(.semibold))
-                Text("GrowthDesk uses Ollama already installed on your Mac. The model can explain data you choose to share. It cannot propose or place orders, change risk controls, or prove a trade will profit.")
+                Text("GrowthDesk uses Ollama already installed on your Mac. You can show it public market research for one question; your share counts, purchase dates, broker balances, and orders stay out of its prompt. It cannot place orders or change risk controls.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Check Ollama") {
@@ -70,13 +80,27 @@ struct LocalAIView: View {
                 }
             }
 
-            scenarioCard
-            feedsCard
+            stocksCard
             chatCard
+            DisclosureGroup("More research tools: one ticker and official feeds") {
+                VStack(alignment: .leading, spacing: 18) {
+                    scenarioCard
+                    feedsCard
+                }.padding(.top, 12)
+            }
         }
         .task {
             await backend.loadLocalAI()
+            stockInput = (backend.settings["stock_watchlist"] as? [String] ?? []).joined(separator: ", ")
             if selectedModel.isEmpty { selectedModel = models.first ?? "" }
+            if !backend.pendingAIPreviewSections.isEmpty {
+                question = backend.pendingAIQuestion
+                selectedSections = Set(backend.pendingAIPreviewSections)
+                let sections = backend.pendingAIPreviewSections
+                backend.pendingAIQuestion = ""
+                backend.pendingAIPreviewSections = []
+                await backend.prepareOllamaShare(sections)
+            }
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) }
                 catch { break }
@@ -92,6 +116,94 @@ struct LocalAIView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Only the exact snapshot displayed below will be sent to your local Ollama model for this one question. GrowthDesk does not send it automatically.")
+        }
+    }
+
+    private var stocksCard: some View {
+        AICard {
+            Text("Research stocks").font(.title3.weight(.semibold))
+            Text("Enter stocks you want GrowthDesk to compare. It runs the same 500 historical market paths for every ticker and ranks downside first. This is research, not an order or a promise about tomorrow.")
+                .font(.callout).foregroundStyle(.secondary)
+            TextField("Tickers separated by commas, e.g. AAPL, MSFT", text: $stockInput)
+                .textFieldStyle(.roundedBorder)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], alignment: .leading) {
+                Button(backend.stockBusy ? "Comparing…" : "Compare these stocks") {
+                    let selected = typedSymbols
+                    Task {
+                        if await backend.saveStockWatchlist(selected) {
+                            await backend.compareStockWatchlist()
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(backend.stockBusy || typedSymbols.isEmpty || typedSymbols.count > 12)
+                Button("Compare my stocks") {
+                    let owned = Array(Set(backend.manualHoldings.map { text($0, "symbol") })).sorted()
+                    stockInput = owned.joined(separator: ", ")
+                    Task {
+                        if await backend.saveStockWatchlist(owned) {
+                            await backend.compareStockWatchlist()
+                        }
+                    }
+                }.disabled(backend.manualHoldings.isEmpty || backend.stockBusy)
+                Button("Try 5 sample tickers") { stockInput = "AAPL, MSFT, JPM, JNJ, PG" }
+            }
+            if typedSymbols.count > 12 {
+                Text("Use at most 12 tickers per comparison.").foregroundStyle(.orange)
+            }
+            if backend.manualHoldings.isEmpty {
+                Button("Enter my shares and purchase dates in Positions") { page = .positions }
+                    .font(.caption)
+            }
+            if !backend.stockNotice.isEmpty {
+                Text(backend.stockNotice).font(.callout).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            let comparison = object(backend.stockResearch, "comparison")
+            if !comparison.isEmpty {
+                Divider()
+                Text("Historical comparison · through \(text(comparison, "as_of"))")
+                    .font(.headline)
+                if (number(comparison, "data_age_days") ?? 0) > 4 {
+                    Text("This is older cached history. Refresh before relying on the comparison.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Text("Ranked by better bad-tail outcome, then fewer losing paths. Cash can still be safer. This list is selected today, so it cannot validate a stock strategy.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Conservative historical choice, including cash: \(text(comparison, "risk_first_choice"))")
+                    .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                let ranked = comparison["risk_first_ranking"] as? [String] ?? []
+                let options = comparison["options"] as? [String: [String: Any]] ?? [:]
+                let providers = comparison["data_provider"] as? [String: String] ?? [:]
+                ForEach(Array(ranked.enumerated()), id: \.offset) { index, ticker in
+                    let result = options[ticker] ?? [:]
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(index + 1). \(ticker)").font(.callout.weight(.semibold))
+                        Text(providers[ticker] ?? "Unknown history source")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading) {
+                            Text("Median \(percent(number(result, "median_return")))")
+                            Text("Bad tail \(percent(number(result, "tenth_percentile")))")
+                            Text("Loss paths \(percent(number(result, "loss_frequency")))")
+                        }.font(.caption.monospacedDigit())
+                    }
+                    Divider()
+                }
+                Button("Preview market data for Ollama") {
+                    selectedSections = ["stocks"]
+                    if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        question = "Compare these stocks using the dated historical evidence and downside risk. Explain what is uncertain in 2–3 simple sentences."
+                    }
+                    Task { await backend.prepareOllamaShare(["stocks"]) }
+                }
+                Text("Preview first, then confirm one-time sharing below. No owned shares, purchase dates, balances, or orders are included.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("No stock comparison yet. Add your own tickers or use a sample list, then press Compare these stocks.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(text(backend.stockResearch, "paper_stock_orders"))
+                .font(.caption).foregroundStyle(.orange)
         }
     }
 
@@ -167,7 +279,7 @@ struct LocalAIView: View {
             ForEach(sources.indices, id: \.self) { index in
                 let source = sources[index]
                 Divider()
-                HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
                     Toggle("\(Int(number(source, "rank") ?? 0)). \(text(source, "name"))",
                            isOn: Binding(
                             get: { enabledSources.contains(text(source, "id")) },
@@ -176,7 +288,7 @@ struct LocalAIView: View {
                                 let updated = value ? enabledSources + [id] : enabledSources.filter { $0 != id }
                                 Task { await backend.setFeedSources(updated) }
                             }))
-                        .frame(width: 260, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(text(source, "speed")).font(.caption).foregroundStyle(.secondary)
                         if let fetched = source["fetched_at"] as? String {
@@ -211,6 +323,18 @@ struct LocalAIView: View {
     private var chatCard: some View {
         AICard {
             Text("Ask the local model").font(.title3.weight(.semibold))
+            Text("Ollama gets no GrowthDesk data unless you preview and confirm a one-time snapshot. Public market research can be shared; your manual holdings and broker account are excluded.")
+                .font(.callout).foregroundStyle(.secondary)
+            if !flag(backend.ollamaStatus, "can_ask") {
+                Label("Model not ready: \(backend.ollamaNotice)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+                Button("Check Ollama again") {
+                    Task {
+                        await backend.checkOllama()
+                        if !models.contains(selectedModel) { selectedModel = models.first ?? "" }
+                    }
+                }
+            }
             Picker("Downloaded local model", selection: $selectedModel) {
                 if models.isEmpty { Text("No local models found").tag("") }
                 ForEach(models, id: \.self) { model in Text(model).tag(model) }
@@ -222,10 +346,17 @@ struct LocalAIView: View {
             HStack {
                 Button("Ask without GrowthDesk data") {
                     Task { await backend.askOllama(model: selectedModel, question: question) }
-                }.disabled(selectedModel.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
+                }.disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty ||
+                            question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
                 Button("Check answer") { Task { await backend.checkOllamaAnswer() } }
                 Spacer()
                 Text("No results shared by default").font(.caption).foregroundStyle(.secondary)
+            }
+            if backend.ollamaBusy { ProgressView("Waiting for the local model…") }
+            if !backend.ollamaNotice.isEmpty {
+                Text(backend.ollamaNotice).font(.callout)
+                    .foregroundStyle(text(backend.ollamaResult, "status") == "error" ? Color.orange : Color.secondary)
+                    .textSelection(.enabled)
             }
             Divider()
             Text("Optional one-question data share").font(.headline)
@@ -252,7 +383,8 @@ struct LocalAIView: View {
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 240)
                 Button("Review and send this snapshot once") { confirmShare = true }
-                    .disabled(selectedModel.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
+                    .disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty ||
+                              question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
             }
             if text(backend.ollamaResult, "status") == "done" {
                 Divider()
@@ -260,6 +392,29 @@ struct LocalAIView: View {
                 Text(text(backend.ollamaResult, "answer")).textSelection(.enabled)
                 Text("Check source dates and the risk screen before relying on this explanation. The model has no broker controls.")
                     .font(.caption).foregroundStyle(.secondary)
+                let shared = backend.ollamaResult["sections"] as? [String] ?? []
+                if !shared.isEmpty {
+                    Button("Save short answer as a research note") {
+                        Task { await backend.saveOllamaNote() }
+                    }
+                }
+            }
+            if !backend.modelNoteNotice.isEmpty {
+                Text(backend.modelNoteNotice).font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if !backend.modelNotes.isEmpty {
+                DisclosureGroup("Saved research notes (\(backend.modelNotes.count))") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Notes are included in a later model question only when you preview and approve the decision-notes section. Review them for anything you typed previously.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(Array(backend.modelNotes.prefix(5).enumerated()), id: \.offset) { _, note in
+                            Divider()
+                            Text(text(note, "created_at")).font(.caption2).foregroundStyle(.secondary)
+                            Text(text(note, "note")).font(.callout).textSelection(.enabled)
+                        }
+                    }.padding(.top, 8)
+                }
             }
         }
     }

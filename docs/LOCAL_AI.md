@@ -12,9 +12,17 @@ The app connects only to Ollama on loopback. Ollama's own local-only setting mus
 
 ## Control exactly what the model sees
 
-**Ask without GrowthDesk data** sends your typed question and an empty GrowthDesk snapshot. No account, paper, research, scenario, or feed result is attached by default. You can separately select **existing results**, **latest scenario**, and/or **selected source headlines**. Click **Preview selected data** to see the exact JSON snapshot. This does **not** call the model. Click **Review and send this snapshot once**, then confirm the one-time send. The approval expires after ten minutes and cannot be reused. Your question is sent with the approved snapshot to your local model.
+**Ask without GrowthDesk data** sends your typed question and an empty GrowthDesk snapshot. No account, research, scenario, or feed result is attached by default. You can separately select **stock comparison**, **strategy research**, **latest single-ticker scenario**, **historical paper decision notes**, and/or **selected source headlines**. Click **Preview selected data** to see the exact JSON snapshot. This does **not** call the model. Click **Review and send this snapshot once**, then confirm the one-time send. The approval expires after ten minutes and cannot be reused. Your question is sent with the approved snapshot to your local model.
 
-Existing results include research admission outcomes, selected historical and forward paper metrics, and live-gate/risk-halt status. The scenario snapshot includes recent daily closes for the compared symbols. Feed sharing includes up to five cached headlines from each enabled source. The model's output is an explanation, not an order or a source of fresh quotes. Verify source dates and original announcements before using an explanation.
+Strategy results include research admission outcomes and historical simulation metrics. They exclude the forward Alpaca account, live gate, and risk state. The stock and scenario snapshots include dated public daily closes and hypothetical outcome statistics, but no manually entered share counts, purchase dates, cash, broker positions, or orders. Feed sharing includes up to five cached headlines from each enabled source. The model's output is an explanation, not an order or a source of fresh quotes. Verify source dates and original announcements before using an explanation.
+
+You can save up to the first 1,200 characters of a model answer as a local research note. The **decision notes** preview can include recent saved notes so the model can reference them in a later, separately approved question. Notes are hypotheses to test, not training data or permission to change a strategy. A note can repeat personal details you typed into a question, so inspect the preview before sending it again. No note is shared automatically.
+
+## Compare a personal stock list
+
+Enter up to 12 comma-separated ticker symbols in **Research stocks**, or click **Research ticker** beside a private holding in Positions. **Compare these stocks** loads public daily price history and runs the same seeded 500 historical paths across the shared dates for every ticker, alongside SPY, QQQ, and cash. It ranks the chosen stocks by the better tenth-percentile outcome, then fewer losing paths, then historical median. You can preview the comparison and ask Ollama to explain it in two or three sentences. That preview contains public market data and ticker symbols, but no ownership quantities or purchase dates.
+
+This list is chosen today and may contain only surviving companies. Rankings are exploratory and are not validated stock trade signals. The current app does not place stock paper orders or generate Fidelity stock tickets from them. Only the admitted long SPY/QQQ ETF rule can create an Alpaca order proposal.
 
 ## Historical scenario comparison
 

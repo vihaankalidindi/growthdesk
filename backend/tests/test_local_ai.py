@@ -12,6 +12,8 @@ from growthdesk.feeds import FeedCache
 from growthdesk.ollama import OllamaLocal
 from growthdesk.scenarios import run_scenarios
 from growthdesk.server import Service
+from growthdesk.decision_notes import historical_decision_notes
+from growthdesk.paper import PaperFill
 
 
 class LocalAITests(unittest.TestCase):
@@ -67,6 +69,14 @@ class LocalAITests(unittest.TestCase):
                 service.ask_ollama("local", "Explain these results", prepared["id"])
                 self.assertTrue(event.wait(2))
                 self.assertIn("results", received[-1])
+                deadline = monotonic() + 2
+                while service.ollama_result()["status"] == "working" and monotonic() < deadline:
+                    sleep(0.01)
+                saved = service.save_ollama_note()["note"]
+                self.assertIn("Explained", saved["note"])
+                lessons = service.prepare_ollama_share(["lessons"])["preview"]["lessons"]
+                self.assertEqual(len(lessons["saved_model_notes"]), 1)
+                self.assertEqual(lessons["historical_paper"], [])
                 with self.assertRaisesRegex(ValueError, "Preview"):
                     service.ask_ollama("local", "Again", prepared["id"])
             finally:
@@ -115,6 +125,23 @@ class LocalAITests(unittest.TestCase):
         for option in first["options"].values():
             self.assertLessEqual(option["portfolio_weight"], 0.10)
         self.assertIn("not probabilities", first["note"])
+
+    def test_historical_paper_notes_explain_entry_and_review_closed_loss(self):
+        common = dict(strategy="dual_momentum", decision_date="2025-01-02",
+                      symbol="SPY", requested_units=2, filled_units=2,
+                      stop_loss=90, target_price=120, sizing_reason="ATR sized",
+                      assumed_slippage=0.2, commission=0, regulatory_fee=0,
+                      partial=False)
+        entry = PaperFill(order_id="entry", signal="positive 252-session momentum",
+                          fill_date="2025-01-03", side="buy", price=100, **common)
+        exit_fill = PaperFill(order_id="exit", signal="protective ATR stop",
+                              fill_date="2025-01-15", side="sell", price=89,
+                              realized_pnl=-22, holding_sessions=12, **common)
+        notes = historical_decision_notes([entry, exit_fill])
+        self.assertEqual([note["kind"] for note in notes], ["entry", "exit"])
+        self.assertIn("lost $22.00", notes[1]["review"])
+        self.assertIn("test", notes[1]["review"].lower())
+        self.assertNotIn("1.2 shares", json.dumps(notes))
 
 
 if __name__ == "__main__":

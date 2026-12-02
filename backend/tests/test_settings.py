@@ -6,6 +6,32 @@ from growthdesk.settings import SettingsStore
 
 
 class SettingsTests(unittest.TestCase):
+    def test_manual_holdings_persist_validate_and_revoke_completeness(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.sqlite"
+            store = SettingsStore(path)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaisesRegex(ValueError, "MM.DD.YYYY"):
+                store.add_manual_holding("AAPL", "1.2", "2025-01-02")
+            with self.assertRaisesRegex(ValueError, "share count"):
+                store.add_manual_holding("AAPL", "-1", "01.02.2025")
+            with self.assertRaisesRegex(ValueError, "ticker"):
+                store.add_manual_holding("AAPL;DROP", "1.2", "01.02.2025")
+            added = store.add_manual_holding("AAPL", "1.20000000", "01.02.2025")
+            self.assertEqual(added["quantity"], "1.20000000")
+            self.assertEqual(added["acquired_on"], "2025-01-02")
+            self.assertTrue(store.update("manual_portfolio_complete", True)[0])
+            store.add_manual_holding("MSFT", "2", "02.03.2025")
+            self.assertFalse(store.get()["manual_portfolio_complete"])
+            store.close()
+            reopened = SettingsStore(path)
+            self.assertEqual({item["symbol"] for item in reopened.manual_holdings()},
+                             {"AAPL", "MSFT"})
+            reopened.remove_manual_holding(added["id"])
+            self.assertEqual(len(reopened.manual_holdings()), 1)
+            self.assertIn("manual_holding_remove", reopened.export_events())
+            reopened.close()
+
     def test_every_change_or_block_is_logged_and_live_starts_locked(self):
         with tempfile.TemporaryDirectory() as directory:
             store = SettingsStore(Path(directory) / "settings.sqlite", risk_tests_passed=True)

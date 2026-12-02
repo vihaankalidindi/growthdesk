@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from statistics import mean, stdev
 from math import sqrt, isfinite
+import re
 import csv
 import io
 import json
 import sqlite3
 from threading import RLock
+from uuid import uuid4
 from .gate import GateEvidence, TRADE_TYPES, auto_gate, live_gate
 from .feeds import SOURCE_BY_ID
 from .risk import RiskConfig, RiskState
@@ -32,7 +35,8 @@ def defaults() -> dict:
         "live_capital": None, "max_acceptable_loss": None,
         "warning_read": False, "paper_report_seen": False,
         "performance_override": False, "live_enabled_by_user": False,
-        "ai_sources": [], "ai_auto_refresh": True,
+        "ai_sources": [], "ai_auto_refresh": True, "stock_watchlist": [],
+        "manual_cash": None, "manual_portfolio_complete": False,
     }
 
 
@@ -42,6 +46,11 @@ class SettingsStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
+        path.chmod(0o600)
+        for suffix in ("-wal", "-shm"):
+            companion = path.with_name(path.name + suffix)
+            if companion.exists():
+                companion.chmod(0o600)
         self.lock = RLock()
         self.risk_tests_passed = risk_tests_passed
         self.paper_admitted = set(VALIDATED_PAPER)
@@ -83,6 +92,14 @@ class SettingsStore:
                     id INTEGER PRIMARY KEY CHECK(id=1), viewed_at TEXT NOT NULL,
                     mark_count INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS manual_holdings (
+                    id TEXT PRIMARY KEY, symbol TEXT NOT NULL, quantity TEXT NOT NULL,
+                    acquired_on TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS model_research_notes (
+                    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, note TEXT NOT NULL,
+                    sections_json TEXT NOT NULL
+                );
             """)
             self.db.execute("INSERT OR IGNORE INTO configuration VALUES (1,?)", (json.dumps(defaults()),))
 
@@ -94,7 +111,88 @@ class SettingsStore:
             config = json.loads(self.db.execute("SELECT value_json FROM configuration WHERE id=1").fetchone()[0])
             config.setdefault("ai_sources", [])
             config.setdefault("ai_auto_refresh", True)
+            config.setdefault("stock_watchlist", [])
+            config.setdefault("manual_cash", None)
+            config.setdefault("manual_portfolio_complete", False)
             return config
+
+    def manual_holdings(self) -> list[dict]:
+        """Private user-entered lots; never included in model context or broker orders."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id,symbol,quantity,acquired_on FROM manual_holdings "
+                "ORDER BY acquired_on DESC,created_at DESC").fetchall()
+        return [{"id": row[0], "symbol": row[1], "quantity": row[2],
+                 "acquired_on": row[3]} for row in rows]
+
+    def add_manual_holding(self, symbol: str, quantity: str, acquired_on: str) -> dict:
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z]{1,6}", symbol):
+            raise ValueError("Enter a stock ticker with 1–6 letters, such as AAPL")
+        if not isinstance(quantity, str) or not re.fullmatch(r"\d+(?:\.\d{1,8})?", quantity):
+            raise ValueError("Enter a positive share count with up to eight decimal places")
+        try:
+            shares = Decimal(quantity)
+        except InvalidOperation:
+            raise ValueError("Enter a valid share count") from None
+        if not 0 < shares <= Decimal("1000000000"):
+            raise ValueError("Share count must be greater than zero and at most one billion")
+        if not isinstance(acquired_on, str) or not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", acquired_on):
+            raise ValueError("Enter purchase date as MM.DD.YYYY")
+        try:
+            purchased = datetime.strptime(acquired_on, "%m.%d.%Y").date()
+        except ValueError:
+            raise ValueError("Enter a real purchase date as MM.DD.YYYY") from None
+        if purchased < date(1900, 1, 1) or purchased > date.today():
+            raise ValueError("Purchase date must be between 1900 and today")
+        item = {"id": uuid4().hex, "symbol": symbol,
+                "quantity": str(shares), "acquired_on": purchased.isoformat()}
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO manual_holdings VALUES (?,?,?,?,?)",
+                            (item["id"], symbol, item["quantity"], item["acquired_on"],
+                             datetime.now(timezone.utc).isoformat()))
+            self.log("manual_holding_add", "Private manual holding added",
+                     {"id": item["id"], "symbol": symbol})
+            self.update("manual_portfolio_complete", False)
+        return item
+
+    def remove_manual_holding(self, holding_id: str) -> None:
+        if not isinstance(holding_id, str) or not re.fullmatch(r"[0-9a-f]{32}", holding_id):
+            raise ValueError("Unknown manual holding")
+        with self.lock, self.db:
+            row = self.db.execute("SELECT symbol FROM manual_holdings WHERE id=?",
+                                  (holding_id,)).fetchone()
+            if not row:
+                raise ValueError("Manual holding was already removed")
+            self.db.execute("DELETE FROM manual_holdings WHERE id=?", (holding_id,))
+            self.log("manual_holding_remove", "Private manual holding removed",
+                     {"id": holding_id, "symbol": row[0]})
+            self.update("manual_portfolio_complete", False)
+
+    def model_research_notes(self) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id,created_at,note,sections_json FROM model_research_notes "
+                "ORDER BY created_at DESC LIMIT 30").fetchall()
+        return [{"id": row[0], "created_at": row[1], "note": row[2],
+                 "sections": json.loads(row[3])} for row in rows]
+
+    def save_model_research_note(self, job_id: str, answer: str, sections: list[str]) -> dict:
+        if (not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id) or
+            not isinstance(answer, str) or not answer.strip() or len(answer) > 12_000 or
+            not isinstance(sections, list) or not sections or
+            any(not isinstance(section, str) or len(section) > 30 for section in sections)):
+            raise ValueError("Only a completed local model answer with shared research can be saved")
+        stamp = datetime.now(timezone.utc).isoformat()
+        clipped = answer.strip()[:1200]
+        with self.lock, self.db:
+            self.db.execute("INSERT OR IGNORE INTO model_research_notes VALUES (?,?,?,?)",
+                            (job_id, stamp, clipped, json.dumps(sections)))
+            self.log("model_note_save", "Saved local model research note",
+                     {"id": job_id, "sections": sections})
+            row = self.db.execute("SELECT id,created_at,note,sections_json FROM model_research_notes "
+                                  "WHERE id=?", (job_id,)).fetchone()
+        return {"id": row[0], "created_at": row[1], "note": row[2],
+                "sections": json.loads(row[3])}
 
     def log(self, kind: str, reason: str, payload: dict) -> None:
         with self.lock, self.db:
@@ -194,7 +292,8 @@ class SettingsStore:
             direct = {"mode", "broker", "direction", "ibkr_paper_account_id",
                       "live_capital", "max_acceptable_loss",
                       "warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user",
-                      "ai_sources", "ai_auto_refresh"}
+                      "ai_sources", "ai_auto_refresh", "stock_watchlist",
+                      "manual_cash", "manual_portfolio_complete"}
             map_keys = {"assets", "strategies", "paper_approval", "live_approval", "risk"}
             valid = (len(parts) == 1 and parts[0] in direct) or (
                 len(parts) == 2 and parts[0] in map_keys and parts[1] in config[parts[0]])
@@ -204,7 +303,11 @@ class SettingsStore:
             if path in ("live_capital", "max_acceptable_loss"):
                 if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value) or value <= 0):
                     return self._reject(path, "Enter a positive amount", config)
-            elif path in ("warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user", "ai_auto_refresh"):
+            elif path == "manual_cash":
+                if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)
+                                          or not isfinite(value) or value < 0):
+                    return self._reject(path, "Enter available cash as zero or a positive amount", config)
+            elif path in ("warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user", "ai_auto_refresh", "manual_portfolio_complete"):
                 if not isinstance(value, bool):
                     return self._reject(path, "Expected on or off", config)
             elif path == "ai_sources":
@@ -212,6 +315,11 @@ class SettingsStore:
                     any(not isinstance(item, str) or item not in SOURCE_BY_ID for item in value) or
                     len(set(value)) != len(value)):
                     return self._reject(path, "Choose unique sources from the ten approved feeds", config)
+            elif path == "stock_watchlist":
+                if (not isinstance(value, list) or len(value) > 12 or
+                    any(not isinstance(item, str) or not re.fullmatch(r"[A-Z]{1,6}", item)
+                        for item in value) or len(set(value)) != len(value)):
+                    return self._reject(path, "Use up to 12 unique US tickers with 1–6 letters", config)
             elif parts[0] in ("assets", "strategies") and not isinstance(value, bool):
                 return self._reject(path, "Expected on or off", config)
             elif parts[0] in ("paper_approval", "live_approval") and value not in ("manual", "auto"):

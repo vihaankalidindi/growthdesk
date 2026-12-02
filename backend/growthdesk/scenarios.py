@@ -67,7 +67,9 @@ def run_scenarios(histories: dict[str, list[Bar]], symbol: str, *,
         matching = eligible_indices
         selection = "all historical periods; too few regime matches"
 
-    candidates = list(dict.fromkeys(("SPY", "QQQ", symbol)))
+    # Keep every candidate on the same aligned dates and sampled blocks. A
+    # watchlist comparison must not rank results from unrelated resamples.
+    candidates = list(dict.fromkeys(("SPY", "QQQ", *histories)))
     sizing = {}
     for candidate in candidates:
         current = bars[candidate][last].close

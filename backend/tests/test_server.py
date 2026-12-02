@@ -15,6 +15,45 @@ from growthdesk.risk import RiskDecision
 
 
 class ServerTests(unittest.TestCase):
+    def test_stock_comparison_uses_common_paths_and_keeps_holdings_out_of_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            try:
+                start = date.today() - timedelta(days=449)
+                bars = [Bar((start + timedelta(days=index)).isoformat(),
+                            100 + index * 0.02, 101 + index * 0.02,
+                            99 + index * 0.02, 100 + index * 0.02,
+                            2_000_000) for index in range(450)]
+                for symbol in ("SPY", "QQQ", "AAPL", "MSFT"):
+                    service.market.put(symbol, bars, "local test history")
+                service.settings.update("stock_watchlist", ["AAPL", "MSFT"])
+                service.settings.add_manual_holding("AAPL", "1.234567", "03.01.2020")
+                service.settings.update("manual_cash", 321.45)
+                service.settings.update("manual_portfolio_complete", True)
+                with patch("growthdesk.server.fetch_yahoo") as yahoo, \
+                     patch("growthdesk.server.AlpacaAdapter") as alpaca:
+                    comparison = service.compare_stock_watchlist()["comparison"]
+                    yahoo.assert_not_called()
+                    alpaca.assert_not_called()
+                self.assertEqual(comparison["paths"], 500)
+                self.assertEqual(comparison["options"]["AAPL"], comparison["options"]["MSFT"])
+                self.assertEqual(set(comparison["risk_first_ranking"]), {"AAPL", "MSFT"})
+                self.assertIn(comparison["risk_first_choice"], {"cash", "AAPL", "MSFT"})
+                risk = service.manual_holdings_risk()
+                self.assertTrue(risk["complete_estimate"])
+                self.assertTrue(risk["positions"][0]["over_position_limit"])
+                preview = service.prepare_ollama_share(["stocks", "results"])["preview"]
+                encoded = json.dumps(preview)
+                self.assertNotIn("1.234567", encoded)
+                self.assertNotIn("321.45", encoded)
+                self.assertNotIn("2020-03-01", encoded)
+                self.assertNotIn("forward_paper", encoded)
+                self.assertNotIn("live_gate", encoded)
+                self.assertNotIn("manual_holdings", encoded)
+            finally:
+                service.close()
+
     def test_paper_connection_checks_account_and_market_data_without_order(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -186,6 +225,19 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(settings["mode"], "paper")
                 feed_request = Request(base + "/feeds", headers={"Authorization": "Bearer " + "x" * 40})
                 self.assertEqual(len(json.load(urlopen(feed_request))["sources"]), 10)
+                holding_request = Request(base + "/holdings/manual/add", method="POST",
+                                          headers={"Authorization": "Bearer " + "x" * 40,
+                                                   "Content-Type": "application/json"},
+                                          data=json.dumps({"symbol": "AAPL", "quantity": "1.2",
+                                                           "acquired_on": "01.02.2025"}).encode())
+                self.assertEqual(json.load(urlopen(holding_request))["holding"]["quantity"], "1.2")
+                private_request = Request(base + "/holdings/manual",
+                                          headers={"Authorization": "Bearer " + "x" * 40})
+                self.assertEqual(len(json.load(urlopen(private_request))["holdings"]), 1)
+                with self.assertRaises(HTTPError) as private_unauthorized:
+                    urlopen(base + "/holdings/manual")
+                self.assertEqual(private_unauthorized.exception.code, 401)
+                private_unauthorized.exception.close()
                 prepare_request = Request(base + "/ollama/prepare", method="POST",
                                           headers={"Authorization": "Bearer " + "x" * 40,
                                                    "Content-Type": "application/json"},

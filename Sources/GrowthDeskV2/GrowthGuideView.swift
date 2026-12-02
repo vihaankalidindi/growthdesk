@@ -1,0 +1,271 @@
+import Foundation
+import SwiftUI
+
+private enum GuideColors {
+    static let panel = Color(red: 0.075, green: 0.11, blue: 0.13)
+    static let mint = Color(red: 0.39, green: 0.85, blue: 0.73)
+    static let orange = Color(red: 0.95, green: 0.67, blue: 0.38)
+}
+
+private struct GuideCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14, content: content)
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(GuideColors.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.09)) }
+    }
+}
+
+private enum GuideSection: String, CaseIterable {
+    case start = "Start paper trading"
+    case stocks = "Research my stocks"
+    case trade = "How a trade works"
+    case help = "Troubleshooting"
+    case reference = "Reference"
+}
+
+private struct GuideDocument: Identifiable {
+    let id: String
+    let title: String
+    let summary: String
+}
+
+struct GrowthGuideView: View {
+    @ObservedObject var backend: AppBackend
+    @Binding var page: DeskPage
+    @State private var section = GuideSection.start
+
+    private let documents: [GuideDocument] = [
+        .init(id: "USER_GUIDE", title: "Full user guide", summary: "Accounts, paper flow, and live gate"),
+        .init(id: "STRATEGIES", title: "Strategy guide", summary: "Rules, backtests, and limits"),
+        .init(id: "RISK", title: "Risk guide", summary: "Stops, sizing, and kill switch"),
+        .init(id: "LOCAL_AI", title: "Local AI guide", summary: "Ollama, scenarios, and sources"),
+        .init(id: "TROUBLESHOOTING", title: "Troubleshooting", summary: "What to check when a step fails"),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Use GrowthDesk in paper mode first")
+                    .font(.title2.weight(.semibold))
+                Text("Five steps to prepare, submit, and check one paper ETF trade. Ollama and Fidelity are optional.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Picker("Guide section", selection: $section) {
+                ForEach(GuideSection.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: 300, alignment: .leading)
+
+            switch section {
+            case .start: quickStart
+            case .stocks: stockWalkthrough
+            case .trade: tradeFlow
+            case .help: troubleshooting
+            case .reference: reference
+            }
+        }
+    }
+
+    private var stockWalkthrough: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GuideCard {
+                Text("Your stocks and market research stay separate").font(.headline)
+                Text("GrowthDesk stores your shares, purchase dates, and entered cash locally for a concentration estimate. Its Ollama preview contains only the public market research you select, unless you yourself type personal details into a question or saved note.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            step(1, "Enter stocks you own",
+                 "Open Positions → My stocks. Enter AAPL, 1.2 shares, and a purchase date such as 11.15.2026. Add each lot separately. Enter available cash, then confirm the list is complete only if it includes every position in that account.",
+                 actions: [("Open Positions", .positions)])
+            step(2, "Compare candidates",
+                 "Click Research ticker beside one holding, or Local AI → Compare my stocks to test all entered tickers. You can also type a comma-separated list and press Compare these stocks. The 500 historical paths use the same dates for every ticker.",
+                 actions: [("Open Local AI", .localAI)])
+            step(3, "Read the downside first",
+                 "The ranking starts with the bad-tail result and losing-path rate, then median return. Check the data-through date and source. Click any performance metric tile for its meaning and limits. A current list of surviving companies can bias a historical ranking.",
+                 actions: [("Open Strategies", .strategies)])
+            step(4, "Ask Ollama if useful",
+                 "Click Preview market data for Ollama, inspect the exact snapshot, then confirm one send. The model can explain the comparison in simple language. It receives no share counts, purchase dates, cash, or broker orders from GrowthDesk. Save a useful answer as a local note and preview notes before sharing them later.",
+                 actions: [("Open Local AI", .localAI)])
+            GuideCard {
+                Text("Stock trading status").font(.headline)
+                Text("The stock-selection strategy has not passed an unbiased historical review, so GrowthDesk does not yet submit stock paper orders or issue stock trade tickets for Fidelity. The current executable paper rule remains long SPY/QQQ ETFs. A Fidelity signal is manual and GrowthDesk never places it for you.")
+                    .font(.callout).foregroundStyle(GuideColors.orange)
+            }
+        }
+    }
+
+    private var quickStart: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GuideCard {
+                Text("Your current selection").font(.headline)
+                HStack {
+                    Label("\(text(backend.settings, "mode").capitalized) account", systemImage: "circle.grid.2x2")
+                    Label("\(text(backend.settings, "broker").capitalized) broker", systemImage: "building.columns")
+                }.font(.callout)
+                if text(backend.settings, "mode") != "paper" || text(backend.settings, "broker") != "alpaca" {
+                    Label("Choose Paper in Risk & controls and Alpaca in Brokers to follow this walkthrough.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(GuideColors.orange)
+                } else {
+                    Label("Ready to set up Alpaca paper trading.", systemImage: "checkmark.circle")
+                        .font(.callout).foregroundStyle(GuideColors.mint)
+                }
+            }
+
+            step(1, "Choose Paper and Alpaca",
+                 "In Risk & controls, set Account mode to Paper and keep Paper ETF approval on Manual. In Brokers, choose Alpaca. Paper Auto can send a generated proposal without a second approval click.",
+                 actions: [("Open Risk & controls", .risk), ("Open Brokers", .brokers)])
+            step(2, "Save the two Alpaca paper keys",
+                 "In Alpaca, switch to its Paper Trading dashboard and find API Keys. Copy the paper key ID into Paper key ID and the paper secret into Paper secret on GrowthDesk’s Brokers page. Click Save for each, then Test paper connection. Both Account and Market data should say Connected. Live keys are not needed.",
+                 actions: [("Open Brokers", .brokers)])
+            step(3, "Ask for a paper ETF proposal",
+                 "On a US trading day between 9:45 a.m. and 4:00 p.m. Eastern, open Orders and click Generate current ETF signal once. The current rule considers only a long SPY or QQQ entry. It can choose cash or block a trade; that is a normal outcome.",
+                 actions: [("Open Orders", .orders)])
+            step(4, "Review before sending",
+                 "If a proposal appears, read its ETF, share count, limit price, protective stop, target, and sizing reason. With Manual approval, click Approve and send to Alpaca only if you accept the paper order. A proposal is not an order, and an accepted order is not a fill.",
+                 actions: [("Open Orders", .orders)])
+            step(5, "Check the fill and sync",
+                 "Check Alpaca’s paper order page or refresh Positions to see whether it filled. After a completed trading session, click Sync paper account in Paper trading. Only confirmed paper fills and observed paper days count toward GrowthDesk’s live gate.",
+                 actions: [("Open Positions", .positions), ("Open Paper trading", .paper)])
+
+            Text("Every paper trade can lose in the simulation. A stop can fill beyond its price after a gap. Live trading stays locked until its separate paper gate passes.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var tradeFlow: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GuideCard {
+                Text("What the Orders button actually does").font(.title3.weight(.semibold))
+                Text("Generate current ETF signal checks fresh prices, the SPY/QQQ dual-momentum rule, your selected paper account, open positions, and the independent risk limits. It does not search every stock for the best trade.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Label("Signal → proposal → broker submission → fill → position",
+                      systemImage: "arrow.right.circle.fill")
+                    .font(.callout.weight(.semibold)).foregroundStyle(GuideColors.mint)
+            }
+            GuideCard {
+                Text("Read the order status").font(.headline)
+                definition("Signal", "The rule’s target is SPY, QQQ, or cash. Cash means no entry.")
+                definition("Proposal", "A draft with quantity, limit, stop, and target. Nothing has been sent to Alpaca yet.")
+                definition("Submitted", "Alpaca accepted the order request. It may still be open or unfilled.")
+                definition("Filled", "The broker reports that shares traded. Check the position and protective orders at Alpaca.")
+                definition("Unknown", "The request may have reached Alpaca. Check its order page before trying again.")
+            }
+            GuideCard {
+                Text("Three things that look similar").font(.headline)
+                definition("Run replay", "A resettable historical simulation. It does not use your Alpaca account or advance the live gate.")
+                definition("Run 500 scenarios", "A historical comparison of possible paths. It does not create an order.")
+                definition("Sync paper account", "Reads actual Alpaca paper equity, orders, and confirmed fills. It does not place an order.")
+                Button("Open Paper trading") { page = .paper }
+            }
+            GuideCard {
+                Text("What this build can trade").font(.headline)
+                Text("Orders currently supports long SPY or QQQ entries through Alpaca. The other strategy, stock, short, and options controls do not make those trades available from this screen. Fidelity signals are manual: you place them yourself in Fidelity, and GrowthDesk does not execute them.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var troubleshooting: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GuideCard {
+                Text("A good first check").font(.headline)
+                Text("Open Brokers → Test paper connection. It checks the paper account and market data separately and never places an order. If either fails, read its exact message. A network or certificate error does not mean your keys are wrong.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Open Brokers") { page = .brokers }
+            }
+            GuideCard {
+                Text("Generate current ETF signal made no proposal").font(.headline)
+                Text("Read the message beside the button on Orders. Common reasons: the market is closed or it is before 9:45 a.m. Eastern; the rule targets cash; SPY or QQQ is already held; history or quote data is unavailable; or a risk limit blocks entry. Repeated clicks will not change a blocked decision.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Open Orders") { page = .orders }
+            }
+            GuideCard {
+                Text("Run 500 scenarios failed").font(.headline)
+                Text("Read the message beside Run 500 scenarios in Local AI. Historical scenarios can use cached prices. A new ticker still needs Yahoo or Alpaca data and at least 400 shared daily bars with SPY and QQQ. This is separate from submitting a paper trade.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Open Local AI") { page = .localAI }
+            }
+            GuideCard {
+                Text("Ollama appears to do nothing").font(.headline)
+                Text("In Local AI, read the status beside Ask. Check Ollama should show a downloaded model and local-only ready. If it says setup needed, open Ollama, enable local-only mode, restart Ollama, and check again. A stock comparison runs without Ollama; after previewing research, you must still confirm the one-time send before the model receives it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Open Local AI") { page = .localAI }
+            }
+            GuideCard {
+                Text("An order says Unknown").font(.headline)
+                Text("Check the order directly in Alpaca using its GrowthDesk client order ID. A timed-out submission may already be there. Do not submit a replacement until you know its status.")
+                    .font(.callout).foregroundStyle(GuideColors.orange)
+            }
+        }
+    }
+
+    private var reference: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GuideCard {
+                Text("Detailed documents").font(.title3.weight(.semibold))
+                Text("Open only the topic you need. These documents contain the longer explanations and research limits.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(documents) { document in
+                    DisclosureGroup {
+                        if let rendered = try? AttributedString(markdown: guideText(document.id)) {
+                            Text(rendered).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(guideText(document.id)).textSelection(.enabled)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(document.title).font(.headline)
+                            Text(document.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Divider()
+                }
+            }
+        }
+    }
+
+    private func step(_ number: Int, _ title: String, _ detail: String,
+                      actions: [(String, DeskPage)]) -> some View {
+        GuideCard {
+            HStack(alignment: .top, spacing: 14) {
+                Text("\(number)")
+                    .font(.headline.weight(.bold)).foregroundStyle(.black)
+                    .frame(width: 30, height: 30)
+                    .background(GuideColors.mint, in: Circle())
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(title).font(.headline)
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        ForEach(actions.indices, id: \.self) { index in
+                            Button(actions[index].0) { page = actions[index].1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func definition(_ word: String, _ meaning: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(word).font(.callout.weight(.semibold)).frame(width: 85, alignment: .leading)
+            Text(meaning).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func guideText(_ name: String) -> String {
+        let packaged = Bundle.main.resourceURL?.appendingPathComponent("docs/\(name).md")
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/\(name).md")
+        return (try? String(contentsOf: packaged ?? source, encoding: .utf8))
+            ?? (try? String(contentsOf: source, encoding: .utf8))
+            ?? "This guide was not bundled. Rebuild the app with Scripts/build-macos.sh."
+    }
+}

@@ -8,9 +8,12 @@ The complete [backtest report](../backend/reports/backtests.md) gives total retu
 
 - **Dual momentum:** each day, compare SPY and QQQ trailing 252-session performance. Hold the stronger ETF only when its own trailing return is positive; otherwise hold cash. Its later research CAGR was 14.19%, Sharpe 0.77 and max drawdown 28.56%. It passed the historical paper screen, but the risk-limited historical paper replay earned far less than SPY buy and hold.
 - **Cross-sectional momentum:** rank a small stock list by 12–1 month returns and scale by volatility. The later research result looked positive, but the list contains surviving companies chosen in 2026. This is survivorship bias. The strategy is blocked pending a point-in-time universe.
+
 - **Quality/profitability:** the engine refuses to use today's fundamentals for past decisions. Dated, published historical fundamental values were unavailable in the free data used here, so no valid test or paper admission exists.
 - **ETF trend:** uses a price trend filter and a Donchian breakout on liquid ETFs. Later research CAGR was 7.59%, Sharpe 0.69 and max drawdown 16.26%. It passed the historical screen but is not connected to broker order entry.
 - **ETF mean reversion:** Bollinger/RSI-style short-horizon trades on liquid ETFs, with a small allocation. Later research CAGR was 0.73% and Sharpe 0.37, so it failed and is blocked.
+
+The optional **Research stocks** screen compares up to 12 user-entered symbols on shared historical dates and the same 500 sampled paths. It ranks the worse-tail outcome before median return and shows losing-path frequency. This is a research comparison, not admission of the cross-sectional momentum strategy. Choosing stocks you already know today can bias historical results. Neither an Ollama explanation nor a saved lesson changes this status or authorizes a stock paper order.
 
 Event-driven trades and volatility-risk-premium strategies were scoped for research only. There are no earnings gambles, meme-stock rules, or leveraged option sells in the application. Options and short stock have risk checks but no admitted trading strategy.
 

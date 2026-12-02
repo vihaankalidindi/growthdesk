@@ -13,6 +13,7 @@ from threading import Event, RLock, Thread
 from zoneinfo import ZoneInfo
 from uuid import uuid4
 from statistics import mean
+from decimal import Decimal
 from urllib.parse import urlsplit
 import json
 import os
@@ -25,9 +26,18 @@ from .ollama import OllamaLocal
 from .feeds import FeedCache
 from .research import generate
 from .scenarios import run_scenarios
+from .decision_notes import historical_decision_notes
 from .settings import SettingsStore
 from .strategies import DualMomentum
 from .risk import RiskConfig, TradeIntent, Portfolio, assess
+
+METRIC_GLOSSARY = {
+    "net_sharpe": "Annualized mean return divided by return volatility after modeled costs; unstable with small samples.",
+    "profit_factor": "Sum of profits on closed winning trades divided by losses on closed losing trades; open positions are excluded.",
+    "max_drawdown": "Largest peak-to-trough decline over the measured period.",
+    "bad_tail": "Tenth-percentile historical scenario return; one in ten simulated paths was worse under the model.",
+    "loss_frequency": "Fraction of simulated paths with a negative outcome; not a probability forecast.",
+}
 
 
 class Service:
@@ -52,6 +62,7 @@ class Service:
         self.ollama_job = {"status": "idle"}
         self.ollama_prepared = None
         self.scenario_report = None
+        self.stock_comparison = None
         self.feeds = FeedCache(data_dir / "feeds.json")
         self.feed_last_error = ""
         self.feed_refresh_lock = RLock()
@@ -115,6 +126,14 @@ class Service:
     def ollama_result(self):
         with self.ollama_lock:
             return dict(self.ollama_job)
+
+    def save_ollama_note(self):
+        with self.ollama_lock:
+            result = dict(self.ollama_job)
+        if result.get("status") != "done" or not result.get("sections"):
+            raise ValueError("Ask Ollama with a reviewed research snapshot before saving a note")
+        return {"note": self.settings.save_model_research_note(
+            result["id"], result["answer"], result["sections"])}
 
     def feeds_status(self):
         config = self.settings.get()
@@ -190,12 +209,103 @@ class Service:
     def scenario_status(self):
         return self.scenario_report or {"message": "Run a historical scenario test from Local AI."}
 
+    def stock_research_status(self):
+        watchlist = self.settings.get()["stock_watchlist"]
+        comparison = self.stock_comparison
+        if comparison and comparison.get("watchlist") != watchlist:
+            comparison = None
+        return {"watchlist": watchlist, "comparison": comparison,
+                "paper_stock_orders": "Stock paper orders are locked until a stock strategy passes an unbiased historical review and required market-data checks",
+                "note": "These comparisons rank historical scenarios, not future returns or executable trades."}
+
+    def manual_holdings_risk(self, *, refresh: bool = False):
+        """Approximate private exposure from local closes; never a trade ticket."""
+        config = self.settings.get()
+        holdings = self.settings.manual_holdings()
+        cash = config["manual_cash"]
+        totals: dict[str, Decimal] = {}
+        for lot in holdings:
+            totals[lot["symbol"]] = totals.get(lot["symbol"], Decimal(0)) + Decimal(lot["quantity"])
+        rows = []
+        missing = []
+        current_day = datetime.now(ZoneInfo("America/New_York")).date()
+        for symbol, shares in sorted(totals.items()):
+            bars = self.market.get(symbol)
+            if refresh and (not bars or (current_day - date.fromisoformat(bars[-1].date)).days > 4):
+                try:
+                    bars = fetch_yahoo(symbol)
+                    self.market.put(symbol, bars, "Yahoo Finance chart, dividend-adjusted")
+                except ValueError:
+                    pass
+            if not bars:
+                missing.append(symbol)
+                continue
+            latest = bars[-1]
+            age = (current_day - date.fromisoformat(latest.date)).days
+            if age < 0 or age > 4:
+                missing.append(symbol)
+            value = shares * Decimal(str(latest.close))
+            rows.append({"symbol": symbol, "shares": str(shares), "as_of": latest.date,
+                         "adjusted_close": latest.close, "estimated_value": float(value),
+                         "stale": age < 0 or age > 4})
+        total_value = sum((Decimal(str(row["estimated_value"])) for row in rows), Decimal(0))
+        equity = total_value + Decimal(str(cash or 0))
+        complete = bool(config["manual_portfolio_complete"])
+        complete_estimate = bool(holdings and cash is not None and complete and not missing and equity > 0)
+        for row in rows:
+            row["weight"] = row["estimated_value"] / float(equity) if complete_estimate else None
+            row["over_position_limit"] = (row["weight"] is not None and
+                                          row["weight"] > config["risk"]["max_position"])
+        reasons = []
+        if not holdings:
+            reasons.append("Enter your stock holdings")
+        if cash is None:
+            reasons.append("Enter available cash, including zero")
+        if not complete:
+            reasons.append("Confirm that this manual list includes every position")
+        if missing:
+            reasons.append("Fresh daily history is missing for " + ", ".join(missing))
+        return {"positions": rows, "cash": cash, "estimated_equity": float(equity) if complete_estimate else None,
+                "complete_estimate": complete_estimate, "reasons": reasons,
+                "max_position": config["risk"]["max_position"],
+                "note": "Uses cached dividend-adjusted daily closes, not executable quotes. Values are approximate. No stock strategy is admitted for broker or Fidelity trade sizing."}
+
+    def compare_stock_watchlist(self):
+        watchlist = self.settings.get()["stock_watchlist"]
+        if not watchlist:
+            raise ValueError("Add at least one ticker before comparing stocks")
+        symbols = list(dict.fromkeys(("SPY", "QQQ", *watchlist)))
+        histories = self._scenario_histories(symbols)
+        report = run_scenarios(histories, watchlist[0])
+        report["watchlist"] = watchlist
+        report["data_provider"] = {name: self.market.source(name)[0] for name in symbols}
+        report["data_age_days"] = (date.today() - date.fromisoformat(report["as_of"])).days
+        report["risk_first_ranking"] = sorted(
+            watchlist,
+            key=lambda name: (report["options"][name]["tenth_percentile"],
+                              -report["options"][name]["loss_frequency"],
+                              report["options"][name]["median_return"]), reverse=True)
+        report["risk_first_choice"] = max(
+            ["cash", *watchlist],
+            key=lambda name: (report["options"][name]["tenth_percentile"],
+                              -report["options"][name]["loss_frequency"],
+                              report["options"][name]["median_return"]))
+        report["ranking_note"] = (
+            "Ranked by the better bad-tail outcome, then fewer loss paths, then historical median. "
+            "All symbols share the same dates and sampled episodes. A user-selected set can still "
+            "have survivorship bias, so this is exploratory research, not an admitted trade rule.")
+        self.stock_comparison = report
+        self.settings.log("stock_comparison", "Compared public market scenarios",
+                          {"symbols": watchlist, "as_of": report["as_of"],
+                           "paths": report["paths"]})
+        return self.stock_research_status()
+
     def prepare_ollama_share(self, sections: list[str]):
-        allowed = {"results", "scenario", "feeds"}
-        if (not isinstance(sections, list) or not sections or len(sections) > 3 or
+        allowed = {"results", "scenario", "feeds", "stocks", "lessons"}
+        if (not isinstance(sections, list) or not sections or len(sections) > 5 or
             any(not isinstance(section, str) or section not in allowed for section in sections) or
             len(set(sections)) != len(sections)):
-            raise ValueError("Choose the results, scenario, or feed sections to share")
+            raise ValueError("Choose valid research, scenario, stock, feed, or lesson sections to share")
         context = {"prepared_at": datetime.now(timezone.utc).isoformat(),
                    "section_names": sections}
         if "results" in sections:
@@ -212,21 +322,49 @@ class Service:
             context["results"] = {
                 "research_generated_at": research.get("generated_at"),
                 "research_provider": research.get("provider"), "strategies": results,
-                "historical_paper": {key: paper.get(key) for key in
+                "metric_definitions": METRIC_GLOSSARY,
+                "historical_simulation": {key: paper.get(key) for key in
                                      ("start", "end", "total_return", "sharpe", "sortino",
-                                      "max_drawdown", "underperformed_spy", "benchmark", "model")},
-                "forward_paper": self.settings.forward_summary(),
-                "live_gate": self.settings.gate_status(),
-                "risk_halt": self.settings.halt_status()}
+                                      "max_drawdown", "underperformed_spy", "benchmark", "model")}}
         if "scenario" in sections:
             if not self.scenario_report:
                 raise ValueError("Run a local scenario test before sharing its results")
             context["scenario"] = self.scenario_report
+        if "stocks" in sections:
+            watchlist = self.settings.get()["stock_watchlist"]
+            report = self.stock_comparison
+            if not report or report.get("watchlist") != watchlist:
+                raise ValueError("Compare your stock list before sharing it with Ollama")
+            context["stocks"] = {
+                "as_of": report["as_of"], "historical_start": report["historical_start"],
+                "data_provider": report["data_provider"],
+                "current_regime": report["current_regime"],
+                "paths": report["paths"], "horizon_sessions": report["horizon_sessions"],
+                "risk_first_ranking": report["risk_first_ranking"],
+                "risk_first_choice": report["risk_first_choice"],
+                "ranking_note": report["ranking_note"],
+                "metric_definitions": METRIC_GLOSSARY,
+                "scenarios": {symbol: report["options"].get(symbol) for symbol in watchlist},
+                "recent_daily_closes": {symbol: report["recent_daily_closes"].get(symbol, [])[-21:]
+                                        for symbol in watchlist},
+                "note": "Only public price history and hypothetical scenarios are included. No owned shares, purchase dates, broker positions, account balances, or order details are included. User-selected surviving companies can bias historical comparisons; rankings are not validated stock signals or order instructions."}
         if "feeds" in sections:
             ids = self.settings.get()["ai_sources"]
             if not ids:
                 raise ValueError("Enable at least one source before sharing feed headlines")
             context["feeds"] = self.feeds.model_context(ids)
+        if "lessons" in sections:
+            notes = self.paper_detail()["decision_notes"]
+            saved = self.settings.model_research_notes()
+            if not notes and not saved:
+                raise ValueError("Run a historical paper replay before sharing decision notes")
+            context["lessons"] = {
+                "historical_paper": [{key: note.get(key) for key in
+                                      ("symbol", "date", "kind", "explanation", "review", "lesson")}
+                                     for note in notes[-20:]],
+                "saved_model_notes": [{"created_at": note["created_at"], "note": note["note"]}
+                                      for note in saved[:10]],
+                "caution": "Saved model notes are hypotheses to test, not learned trading rules. Review this snapshot for anything you typed into an earlier question."}
         share_id = uuid4().hex
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
         with self.ollama_lock:
@@ -260,7 +398,8 @@ class Service:
         def answer_in_background():
             try:
                 answer = self.ollama.chat(model, question, context)
-                result = {"id": job_id, "model": model, "status": "done", "answer": answer}
+                result = {"id": job_id, "model": model, "status": "done", "answer": answer,
+                          "sections": context.get("section_names", [])}
             except Exception as error:
                 result = {"id": job_id, "model": model, "status": "error",
                           "error": str(error) if isinstance(error, ValueError) else
@@ -275,7 +414,7 @@ class Service:
     def paper_detail(self):
         saved = self.paper.load("historical-dual")
         if not saved:
-            return {"fills": [], "equity_curve": []}
+            return {"fills": [], "equity_curve": [], "decision_notes": []}
         _, account = saved
         first_date = account.equity_curve[0][0]
         dates = [day for day, _ in account.equity_curve]
@@ -288,6 +427,7 @@ class Service:
                                         account.starting_cash / 1.001 * lookup[day] / entry]
                                        for index, day in enumerate(dates)]
         return {"fills": [asdict(fill) for fill in account.fills],
+                "decision_notes": historical_decision_notes(account.fills),
                 "equity_curve": account.equity_curve,
                 "comparison_curves": comparisons,
                 "positions": {symbol: asdict(position) for symbol, position in account.positions.items()},
@@ -501,13 +641,23 @@ class Service:
                 raise ValueError("Configured live capital does not permit one share within risk limits")
             decision = type(decision)(True, units, (), units * (limit - stop),
                                       decision.sizing_reason + "; capped by configured live capital")
+        momentum = bars[symbol][index].close / bars[symbol][index - 252].close - 1
+        peer = "QQQ" if symbol == "SPY" else "SPY"
+        peer_momentum = bars[peer][index].close / bars[peer][index - 252].close - 1
+        explanation = (
+            f"The rule chose {symbol} because its 252-session adjusted return was {momentum:.1%}, "
+            f"versus {peer_momentum:.1%} for {peer}, and the stronger return was positive. "
+            f"The risk engine allowed {decision.units} whole shares with a two-ATR stop, "
+            "subject to the cash and position limits. "
+            "This is a proposal based on historical momentum and a current quote, not a profit forecast.")
         return adapter, config, {"symbol": symbol, "mode": mode, "units": decision.units,
                                  "limit": limit, "stop": stop, "target": target_price,
                                  "risk_dollars": decision.risk_dollars,
                                  "sizing": decision.sizing_reason,
                                  "signal_date": dates[-1], "quote_time": stamp, "mid_price": mid,
                                  "strategy": "dual_momentum",
-                                 "reason": "Positive 252-session momentum; strongest of SPY and QQQ"}, decision
+                                 "reason": "Positive 252-session momentum; strongest of SPY and QQQ",
+                                 "explanation": explanation}, decision
 
     def propose_alpaca_order(self):
         with self.lock:
@@ -656,9 +806,13 @@ class Handler(BaseHTTPRequestHandler):
                     "/paper/detail": self.service.paper_detail,
                     "/ollama/status": self.service.ollama_status,
                     "/ollama/result": self.service.ollama_result,
+                    "/ollama/notes": lambda: {"notes": self.service.settings.model_research_notes()},
                     "/broker/keys-status": lambda: {"available": self.service.broker_secrets.available()},
                     "/feeds": self.service.feeds_status,
                     "/scenario": self.service.scenario_status,
+                    "/stocks": self.service.stock_research_status,
+                    "/holdings/manual": lambda: {"holdings": self.service.settings.manual_holdings()},
+                    "/holdings/manual/risk": self.service.manual_holdings_risk,
                     "/orders": lambda: {"orders": self.service.settings.proposals()},
                     "/fidelity/signal": self.service.manual_fidelity_signal,
                     "/fidelity/account": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).account(),
@@ -710,8 +864,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.refresh_feeds())
             elif path == "/scenario/run":
                 self._send(200, self.service.run_scenario(body.get("symbol")))
+            elif path == "/stocks/compare":
+                self._send(200, self.service.compare_stock_watchlist())
+            elif path == "/holdings/manual/add":
+                self._send(200, {"holding": self.service.settings.add_manual_holding(
+                    body.get("symbol"), body.get("quantity"), body.get("acquired_on"))})
+            elif path == "/holdings/manual/remove":
+                self.service.settings.remove_manual_holding(body.get("id"))
+                self._send(200, {"removed": True})
+            elif path == "/holdings/manual/refresh-risk":
+                self._send(200, self.service.manual_holdings_risk(refresh=True))
             elif path == "/ollama/prepare":
                 self._send(200, self.service.prepare_ollama_share(body.get("sections")))
+            elif path == "/ollama/notes/save":
+                self._send(200, self.service.save_ollama_note())
             elif path == "/ollama/ask":
                 self._send(200, self.service.ask_ollama(body.get("model"), body.get("question"),
                                                         body.get("share_id")))
