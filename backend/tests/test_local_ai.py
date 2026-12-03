@@ -54,7 +54,7 @@ class LocalAITests(unittest.TestCase):
                 {"name": "not-downloaded", "size": 0}]}
             self.assertEqual(ollama.models(), ["local:latest"])
 
-    def test_results_never_reach_ollama_without_one_time_preview(self):
+    def test_results_only_reach_ollama_after_explicit_ask(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             service = Service(root / "data", root / "reports", Path(__file__).parent)
@@ -79,13 +79,16 @@ class LocalAITests(unittest.TestCase):
                 while service.ollama_result()["status"] == "working" and monotonic() < deadline:
                     sleep(0.01)
                 self.assertEqual(service.ollama_result()["status"], "done")
-                with self.assertRaisesRegex(ValueError, "Preview"):
+                with self.assertRaisesRegex(ValueError, "Click Ask again"):
                     service.ask_ollama("local", "Explain", "unapproved")
                 prepared = service.prepare_ollama_share(["results"])
                 self.assertIn("results", prepared["preview"])
                 self.assertEqual(len(received), 1)  # preview does not send
+                compact = service.prepare_ollama_share(["results"], include_preview=False)
+                self.assertNotIn("preview", compact)
+                self.assertEqual(len(received), 1)  # selecting sections alone does not send
                 event.clear()
-                service.ask_ollama("local", "Explain these results", prepared["id"])
+                service.ask_ollama("local", "Explain these results", compact["id"])
                 self.assertTrue(event.wait(2))
                 self.assertIn("results", received[-1])
                 deadline = monotonic() + 2
@@ -96,7 +99,7 @@ class LocalAITests(unittest.TestCase):
                 lessons = service.prepare_ollama_share(["lessons"])["preview"]["lessons"]
                 self.assertEqual(len(lessons["saved_model_notes"]), 1)
                 self.assertEqual(lessons["historical_paper"], [])
-                with self.assertRaisesRegex(ValueError, "Preview"):
+                with self.assertRaisesRegex(ValueError, "Click Ask again"):
                     service.ask_ollama("local", "Again", prepared["id"])
             finally:
                 service.close()

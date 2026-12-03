@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -6,6 +7,19 @@ from growthdesk.settings import SettingsStore
 
 
 class SettingsTests(unittest.TestCase):
+    def test_removed_feeds_are_not_restored_from_saved_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.sqlite")
+            config = store.get()
+            config["ai_sources"] = ["nasdaq_halts", "sec_xbrl", "sec_gaap", "bls_latest"]
+            with store.db:
+                store.db.execute("UPDATE configuration SET value_json=? WHERE id=1",
+                                 (json.dumps(config),))
+            self.assertEqual(store.get()["ai_sources"], ["nasdaq_halts"])
+            self.assertTrue(store.update("ai_sources", ["yahoo_market", "marketwatch_pulse",
+                                                         "nasdaq_markets"])[0])
+            store.close()
+
     def test_manual_holdings_persist_validate_and_revoke_completeness(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.sqlite"

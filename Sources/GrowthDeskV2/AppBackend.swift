@@ -12,6 +12,7 @@ final class AppBackend: ObservableObject {
     @Published var fidelity: [String: Any] = [:]
     @Published var fidelitySignal: [String: Any] = [:]
     @Published var orders: [[String: Any]] = []
+    @Published var orderCheck: [String: Any] = [:]
     @Published var brokerSnapshot: [String: Any] = [:]
     @Published var brokerKeyStatus: [String: Any] = [:]
     @Published var paperConnection: [String: Any] = [:]
@@ -20,7 +21,6 @@ final class AppBackend: ObservableObject {
     @Published var forwardReport: [String: Any] = [:]
     @Published var ollamaStatus: [String: Any] = [:]
     @Published var ollamaResult: [String: Any] = [:]
-    @Published var ollamaPrepared: [String: Any] = [:]
     @Published var modelNotes: [[String: Any]] = []
     @Published var modelNoteNotice = ""
     @Published var feedStatus: [String: Any] = [:]
@@ -44,7 +44,7 @@ final class AppBackend: ObservableObject {
     @Published var ollamaNotice = ""
     @Published var ollamaBusy = false
     @Published var pendingAIQuestion = ""
-    @Published var pendingAIPreviewSections: [String] = []
+    @Published var pendingAISections: [String] = []
     @Published var message = "Starting local service…"
     @Published var orderNotice = ""
     @Published var orderNoticeIsError = false
@@ -189,7 +189,20 @@ final class AppBackend: ObservableObject {
             paper = try await request("/paper/replay", method: "POST",
                                       body: ["confirm_reset": confirmReset])
             paperDetail = try await request("/paper/detail")
-            message = "Historical paper replay completed"
+            message = flag(paper, "same_data_as_previous")
+                ? "Replay completed. The same historical dates produced the same result."
+                : "Historical replay completed through \(text(paper, "end"))"
+        }
+    }
+
+    @MainActor
+    func loadOrderCheck() async {
+        do {
+            orderCheck = try await request("/orders/check")
+            orders = try await orderList()
+        } catch {
+            orderCheck = ["headline": "Could not check the current rule",
+                          "reasons": [error.localizedDescription]]
         }
     }
 
@@ -249,10 +262,13 @@ final class AppBackend: ObservableObject {
             orderNotice = text(result, "status", fallback: "Order proposal prepared")
             message = orderNotice
         } catch {
-            orderNoticeIsError = true
-            orderNotice = error.localizedDescription
+            let reason = error.localizedDescription
+            orderNoticeIsError = !(reason.contains("targets cash") ||
+                                   reason.contains("New entries require an open US trading session"))
+            orderNotice = "No proposal: " + reason
             message = orderNotice
         }
+        await loadOrderCheck()
     }
 
     @MainActor
@@ -336,7 +352,6 @@ final class AppBackend: ObservableObject {
                                              body: ["path": "ai_sources", "value": sources])
             settings = object(response, "settings")
             feedStatus = try await request("/feeds")
-            ollamaPrepared = [:]
             localAINotice = text(response, "reason")
         } catch {
             localAINotice = error.localizedDescription
@@ -358,10 +373,9 @@ final class AppBackend: ObservableObject {
 
     @MainActor
     func refreshFeeds() async {
-        localAINotice = "Checking selected official feeds…"
+        localAINotice = "Checking selected public feeds…"
         do {
             feedStatus = try await request("/feeds/refresh", method: "POST", body: [:])
-            ollamaPrepared = [:]
             localAINotice = "Selected feeds checked. Individual source errors appear below."
         } catch {
             localAINotice = error.localizedDescription
@@ -376,7 +390,6 @@ final class AppBackend: ObservableObject {
             do { try await syncKeychainSecrets() }
             catch { brokerNotice = error.localizedDescription }
             scenario = try await request("/scenario/run", method: "POST", body: ["symbol": symbol])
-            ollamaPrepared = [:]
             scenarioNotice = "Historical scenarios finished. No trade was proposed or placed."
         } catch {
             scenarioIsError = true
@@ -392,7 +405,6 @@ final class AppBackend: ObservableObject {
                                              body: ["path": "stock_watchlist", "value": symbols])
             settings = object(response, "settings")
             stockResearch = try await request("/stocks")
-            ollamaPrepared = [:]
             stockNotice = "Saved \(symbols.count) tickers on this Mac. Run the comparison when ready."
             return true
         } catch {
@@ -413,7 +425,6 @@ final class AppBackend: ObservableObject {
         defer { stockBusy = false }
         do {
             stockResearch = try await request("/stocks/compare", method: "POST", body: [:])
-            ollamaPrepared = [:]
             stockNotice = "Compared \(symbols.count) tickers. Research only; no order was created."
         } catch {
             stockNotice = error.localizedDescription
@@ -429,7 +440,6 @@ final class AppBackend: ObservableObject {
             do { try await syncKeychainSecrets() }
             catch { brokerNotice = error.localizedDescription }
             marketResearch = try await request("/market-research/refresh", method: "POST", body: [:])
-            ollamaPrepared = [:]
             marketResearchNotice = "Research refreshed. Check each source and time below before acting."
         } catch {
             marketResearchNotice = error.localizedDescription
@@ -454,7 +464,6 @@ final class AppBackend: ObservableObject {
                                           body: ["amount": dollars,
                                                  "focus_symbol": focusSymbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()])
             marketResearch = try await request("/market-research")
-            ollamaPrepared = [:]
             quickNotice = "Ready. No order was placed."
         } catch {
             quickNotice = error.localizedDescription
@@ -483,7 +492,7 @@ final class AppBackend: ObservableObject {
                                          "quantity": quantity.trimmingCharacters(in: .whitespacesAndNewlines),
                                          "acquired_on": acquiredOn.trimmingCharacters(in: .whitespacesAndNewlines)])
             await loadManualHoldings()
-            manualHoldingsNotice = "Saved privately on this Mac. Ollama receives them only if you preview and approve the private portfolio section."
+            manualHoldingsNotice = "Saved privately on this Mac. Ollama receives them only if you select My shares and click Ask."
             return true
         } catch {
             manualHoldingsNotice = error.localizedDescription
@@ -546,19 +555,6 @@ final class AppBackend: ObservableObject {
     }
 
     @MainActor
-    func prepareOllamaShare(_ sections: [String]) async {
-        ollamaPrepared = [:]
-        do {
-            ollamaPrepared = try await request("/ollama/prepare", method: "POST",
-                                                body: ["sections": sections])
-            marketResearch = try await request("/market-research")
-            ollamaNotice = "Review the exact snapshot below. Nothing has been sent to Ollama."
-        } catch {
-            ollamaNotice = error.localizedDescription
-        }
-    }
-
-    @MainActor
     func configureOllamaLocalOnly() async {
         do {
             let response = try await request("/ollama/configure-local-only", method: "POST", body: [:])
@@ -569,16 +565,20 @@ final class AppBackend: ObservableObject {
     }
 
     @MainActor
-    func askOllama(model: String, question: String, shareID: String? = nil) async {
+    func askOllama(model: String, question: String, sections: [String] = []) async {
         ollamaBusy = true
         ollamaResult = [:]
         ollamaNotice = "The local model is answering…"
         defer { ollamaBusy = false }
         do {
             var body: [String: Any] = ["model": model, "question": question]
-            if let shareID { body["share_id"] = shareID }
+            if !sections.isEmpty {
+                ollamaNotice = "Loading only the selected data for this question…"
+                let prepared = try await request("/ollama/prepare", method: "POST",
+                                                 body: ["sections": sections, "include_preview": false])
+                body["share_id"] = text(prepared, "id")
+            }
             let started = try await request("/ollama/ask", method: "POST", body: body)
-            ollamaPrepared = [:]
             let id = text(started, "id")
             for _ in 0..<120 {
                 try await Task.sleep(nanoseconds: 1_000_000_000)

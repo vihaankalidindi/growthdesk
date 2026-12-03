@@ -122,6 +122,48 @@ class Service:
         path = self.reports / "paper_run.json"
         return json.loads(path.read_text()) if path.exists() else {"message": "Run a historical paper replay from the app."}
 
+    def order_check(self):
+        """Read-only rule status; opening Orders must never create or submit an order."""
+        config = self.settings.get()
+        now = datetime.now(ZoneInfo("America/New_York"))
+        minute = now.hour * 60 + now.minute - (9 * 60 + 30)
+        session_open = now.weekday() < 5 and 15 <= minute < 390
+        reasons = []
+        if config["broker"] != "alpaca":
+            reasons.append("Select Alpaca in Brokers for this order route")
+        if not config["assets"]["etfs"] or not config["strategies"]["dual_momentum"]:
+            reasons.append("Enable ETFs and Dual momentum in Strategies and Risk & controls")
+        if config["mode"] == "live":
+            reasons.extend(self.settings.gate_status()["reasons"])
+        if not session_open:
+            reasons.append("New entries are checked only on US trading days from 9:45 a.m. to 4:00 p.m. Eastern")
+        signal, as_of, source = None, None, None
+        try:
+            histories = {symbol: self.market.get(symbol) for symbol in ("SPY", "QQQ")}
+            if any(len(bars) < 253 for bars in histories.values()):
+                raise ValueError("No SPY/QQQ history is cached yet; Generate fetches it when requested")
+            from .data import align
+            dates, bars = align(histories)
+            index = len(dates) - 1
+            as_of = dates[-1]
+            if (now.date() - date.fromisoformat(as_of)).days > 4:
+                reasons.append("Daily history is stale")
+            else:
+                target = DualMomentum().target(bars, index, {}, {})
+                signal = next(iter(target), "cash")
+                if signal == "cash":
+                    reasons.append("The fixed SPY/QQQ momentum rule currently chooses cash")
+            source = self.market.source("SPY")[0] if self.market.source("SPY") else None
+        except (ValueError, IndexError, KeyError) as error:
+            reasons.append(f"Daily history could not be checked: {error}")
+        return {"signal": signal, "as_of": as_of, "source": source,
+                "can_request_proposal": bool(signal and signal != "cash" and not reasons),
+                "headline": (f"{signal} is the current research candidate" if signal and signal != "cash"
+                             else "The rule currently chooses cash" if signal == "cash"
+                             else "The current rule has not been checked yet"),
+                "reasons": reasons,
+                "next_step": "Generate proposal checks the live quote, selected account, positions, and risk limits. It may still return no proposal. Opening this page never sends an order."}
+
     def ollama_status(self):
         return self.ollama.status()
 
@@ -568,7 +610,7 @@ class Service:
                            "paths": report["paths"]})
         return self.stock_research_status()
 
-    def prepare_ollama_share(self, sections: list[str]):
+    def prepare_ollama_share(self, sections: list[str], *, include_preview: bool = True):
         self.quick_view_status()
         allowed = {"results", "scenario", "feeds", "stocks", "lessons", "market", "portfolio"}
         if (not isinstance(sections, list) or not sections or len(sections) > len(allowed) or
@@ -692,9 +734,12 @@ class Service:
         with self.ollama_lock:
             self.ollama_prepared = {"id": share_id, "context": context,
                                     "expires_at": expires_at}
-        return {"id": share_id, "expires_at": expires_at.isoformat(),
-                "sections": sections, "preview": context,
-                "note": "Nothing has been sent to Ollama. Review this snapshot and confirm one use."}
+        response = {"id": share_id, "expires_at": expires_at.isoformat(),
+                    "sections": sections,
+                    "note": "Data is staged only for the current explicit Ask action; nothing has been sent yet."}
+        if include_preview:
+            response["preview"] = context
+        return response
 
     def ask_ollama(self, model: str, question: str, share_id: str | None = None):
         if not isinstance(model, str) or not isinstance(question, str) or not question.strip() or len(question) > 2000:
@@ -709,7 +754,7 @@ class Service:
                 prepared = self.ollama_prepared
                 if (not isinstance(share_id, str) or not prepared or prepared["id"] != share_id or
                     datetime.now(timezone.utc) >= prepared["expires_at"]):
-                    raise ValueError("Preview the selected data again before sharing it")
+                    raise ValueError("Click Ask again to refresh the selected data")
                 context = prepared["context"]
                 self.ollama_prepared = None  # one-time, explicit consent
             job_id = uuid4().hex
@@ -832,6 +877,12 @@ class Service:
                 raise ValueError("This replaces the historical paper account. Confirm a reset in the app.")
             histories = self._market_histories(["SPY", "QQQ"])
             account, report, events = run_historical_paper(histories)
+            previous = self.paper_summary()
+            report["run_at"] = datetime.now(timezone.utc).isoformat()
+            report["same_data_as_previous"] = bool(
+                old and previous.get("end") == report["end"] and
+                previous.get("data_provider") == (self.market.source("SPY") or [None])[0] and
+                abs(float(previous.get("ending_equity", 0)) - report["ending_equity"]) < 0.000001)
             report["data_provider"] = self.market.source("SPY")[0]
             if report["data_provider"].startswith("Alpaca IEX"):
                 report["model"] += " IEX is one exchange, so its prices and volume may differ from the full US market."
@@ -1138,6 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/holdings/manual": lambda: {"holdings": self.service.settings.manual_holdings()},
                     "/holdings/manual/risk": self.service.manual_holdings_risk,
                     "/orders": lambda: {"orders": self.service.settings.proposals()},
+                    "/orders/check": self.service.order_check,
                     "/fidelity/signal": self.service.manual_fidelity_signal,
                     "/fidelity/account": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).account(),
                     "/fidelity/positions": lambda: FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).positions(),
@@ -1203,7 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/holdings/manual/refresh-risk":
                 self._send(200, self.service.manual_holdings_risk(refresh=True))
             elif path == "/ollama/prepare":
-                self._send(200, self.service.prepare_ollama_share(body.get("sections")))
+                self._send(200, self.service.prepare_ollama_share(
+                    body.get("sections"), include_preview=body.get("include_preview") is not False))
             elif path == "/ollama/notes/save":
                 self._send(200, self.service.save_ollama_note())
             elif path == "/ollama/ask":

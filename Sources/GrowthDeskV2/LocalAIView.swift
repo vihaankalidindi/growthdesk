@@ -22,31 +22,37 @@ private struct ShareSection: Identifiable {
 struct LocalAIView: View {
     @ObservedObject var backend: AppBackend
     @Binding var page: DeskPage
-    @State private var selectedModel = ""
-    @State private var question = ""
-    @State private var symbol = "SPY"
-    @State private var stockInput = ""
-    @State private var quickAmount = "30"
-    @State private var quickFocus = "SCHD"
-    @State private var selectedSections: Set<String> = []
-    @State private var confirmShare = false
+    @AppStorage("GrowthDeskLocalModel") private var selectedModel = ""
+    @AppStorage("GrowthDeskLocalQuestion") private var question = ""
+    @AppStorage("GrowthDeskScenarioSymbol") private var symbol = "SPY"
+    @AppStorage("GrowthDeskStockInput") private var stockInput = ""
+    @AppStorage("GrowthDeskQuickAmount") private var quickAmount = "30"
+    @AppStorage("GrowthDeskQuickFocus") private var quickFocus = "SCHD"
+    @AppStorage("GrowthDeskSelectedDataSections") private var selectedSectionsCSV = ""
     @State private var loadingFeeds = false
     @State private var loadingScenario = false
 
     private let sectionLabels: [ShareSection] = [
         ShareSection(id: "stocks", label: "Public price history and stock comparison (no holdings)"),
         ShareSection(id: "market", label: "Refreshed quotes, distributions, and filed earnings (public)"),
-        ShareSection(id: "portfolio", label: "My shares, cash, and risk limits (private; preview first)"),
+        ShareSection(id: "portfolio", label: "My shares, cash, and risk limits (private)"),
         ShareSection(id: "results", label: "Strategy research and historical simulation (no account data)"),
         ShareSection(id: "scenario", label: "Latest single-ticker historical scenarios"),
         ShareSection(id: "lessons", label: "Historical paper decision notes (no personal holdings)"),
         ShareSection(id: "feeds", label: "Selected public source headlines")
     ]
 
+    private var selectedSections: Set<String> {
+        get { Set(selectedSectionsCSV.split(separator: ",").map(String.init)) }
+        nonmutating set {
+            selectedSectionsCSV = sectionLabels.map(\.id).filter { newValue.contains($0) }
+                .joined(separator: ",")
+        }
+    }
+
     private var models: [String] { backend.ollamaStatus["models"] as? [String] ?? [] }
     private var sources: [[String: Any]] { backend.feedStatus["sources"] as? [[String: Any]] ?? [] }
     private var enabledSources: [String] { backend.settings["ai_sources"] as? [String] ?? [] }
-    private var shareID: String { text(backend.ollamaPrepared, "id", fallback: "") }
     private var typedSymbols: [String] {
         let pieces = stockInput.split(whereSeparator: { $0 == "," || $0.isWhitespace })
             .map { $0.uppercased() }
@@ -58,7 +64,7 @@ struct LocalAIView: View {
         VStack(alignment: .leading, spacing: 18) {
             AICard {
                 Text("Local assistant").font(.title3.weight(.semibold))
-                Text("GrowthDesk uses Ollama already installed on your Mac. Public research and your manually entered portfolio are shared only when you select them, inspect the exact preview, and confirm one question. Broker credentials and orders are never shared. Ollama cannot place trades or change risk controls.")
+                Text("GrowthDesk uses Ollama already installed on your Mac. Select the data sections you want, then click Ask to send them for that question. Your choices stay selected on this Mac. Broker credentials and orders are never shared. Ollama cannot place trades or change risk controls.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Check Ollama") {
@@ -88,7 +94,7 @@ struct LocalAIView: View {
             stocksCard
             refreshedResearchCard
             chatCard
-            DisclosureGroup("More research tools: one ticker and official feeds") {
+            DisclosureGroup("More research tools: one ticker and news feeds") {
                 VStack(alignment: .leading, spacing: 18) {
                     scenarioCard
                     feedsCard
@@ -97,31 +103,21 @@ struct LocalAIView: View {
         }
         .task {
             await backend.loadLocalAI()
-            stockInput = (backend.settings["stock_watchlist"] as? [String] ?? []).joined(separator: ", ")
-            if selectedModel.isEmpty { selectedModel = models.first ?? "" }
-            if !backend.pendingAIPreviewSections.isEmpty {
+            if stockInput.isEmpty {
+                stockInput = (backend.settings["stock_watchlist"] as? [String] ?? []).joined(separator: ", ")
+            }
+            if !models.isEmpty && !models.contains(selectedModel) { selectedModel = models.first ?? "" }
+            if !backend.pendingAISections.isEmpty {
                 question = backend.pendingAIQuestion
-                selectedSections = Set(backend.pendingAIPreviewSections)
-                let sections = backend.pendingAIPreviewSections
+                selectedSections = Set(backend.pendingAISections)
                 backend.pendingAIQuestion = ""
-                backend.pendingAIPreviewSections = []
-                await backend.prepareOllamaShare(sections)
+                backend.pendingAISections = []
             }
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) }
                 catch { break }
                 await backend.loadFeeds()
             }
-        }
-        .confirmationDialog("Share this preview with Ollama once?", isPresented: $confirmShare) {
-            Button("Send selected data and ask") {
-                let id = shareID
-                guard !id.isEmpty else { return }
-                Task { await backend.askOllama(model: selectedModel, question: question, shareID: id) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Only the exact snapshot displayed below will be sent to your local Ollama model for this one question. GrowthDesk does not send it automatically.")
         }
     }
 
@@ -159,13 +155,15 @@ struct LocalAIView: View {
                 }
                 Text(text(backend.quickView, "where")).font(.caption).foregroundStyle(.secondary)
                 if !backend.manualHoldings.isEmpty {
-                    Button("Ask Ollama for a two-sentence explanation") {
+                    Button("Ask Ollama with my portfolio") {
                         selectedSections = ["portfolio"]
-                        question = "Explain the approved quick decision for \(dollars(number(backend.quickView, "amount"))) in two short sentences. Include \(text(backend.quickView, "focus_symbol"))'s past-year cash-distribution yield if present. Do not invent a success probability or a trade."
-                        Task { await backend.prepareOllamaShare(["portfolio"]) }
-                    }
-                    Text("Review the exact private portfolio preview below, then confirm one send to local Ollama.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        let focus = text(backend.quickView, "focus_symbol", fallback: "")
+                        question = "Explain the approved quick decision for \(dollars(number(backend.quickView, "amount"))) in two short sentences. " +
+                            (focus.isEmpty ? "" : "Include \(focus)'s past-year cash-distribution yield if present. ") +
+                            "Do not invent a success probability or a trade."
+                        Task { await backend.askOllama(model: selectedModel, question: question,
+                                                       sections: ["portfolio"]) }
+                    }.disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty || backend.ollamaBusy)
                 }
             }
         }
@@ -241,14 +239,13 @@ struct LocalAIView: View {
                     }
                     Divider()
                 }
-                Button("Preview market data for Ollama") {
+                Button("Ask Ollama about this public comparison") {
                     selectedSections = ["stocks"]
-                    if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        question = "Compare these stocks using the dated historical evidence and downside risk. Explain what is uncertain in 2–3 simple sentences."
-                    }
-                    Task { await backend.prepareOllamaShare(["stocks"]) }
-                }
-                Text("Preview first, then confirm one-time sharing below. No owned shares, purchase dates, balances, or orders are included.")
+                    question = "Compare these stocks using the dated historical evidence and downside risk. Explain what is uncertain in 2–3 simple sentences."
+                    Task { await backend.askOllama(model: selectedModel, question: question,
+                                                   sections: ["stocks"]) }
+                }.disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty || backend.ollamaBusy)
+                Text("This click shares the public comparison with local Ollama. Owned shares and balances are excluded.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("No stock comparison yet. Add your own tickers or use a sample list, then press Compare these stocks.")
@@ -322,14 +319,14 @@ struct LocalAIView: View {
                         Divider()
                     }
                 }
-                Button("Preview my portfolio and research for Ollama") {
+                Button("Ask Ollama with my portfolio") {
                     selectedSections = ["portfolio"]
-                    if question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        question = "Explain the rules-based action review for my approved portfolio in 2–3 simple sentences. Use the dated facts shown, and do not invent an order."
-                    }
-                    Task { await backend.prepareOllamaShare(["portfolio"]) }
-                }.disabled(backend.manualHoldings.isEmpty)
-                Text("Your share counts and cash are included only in the exact preview below, after you choose the private portfolio section. Confirm one send to local Ollama if you want an explanation.")
+                    question = "Explain the rules-based action review for my approved portfolio in 2–3 simple sentences. Use the dated facts shown, and do not invent an order."
+                    Task { await backend.askOllama(model: selectedModel, question: question,
+                                                   sections: ["portfolio"]) }
+                }.disabled(backend.manualHoldings.isEmpty || !flag(backend.ollamaStatus, "can_ask") ||
+                           selectedModel.isEmpty || backend.ollamaBusy)
+                Text("This click shares your entered shares, cash, and risk limits with local Ollama for one question.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("Add tickers or manual holdings, then refresh. A quote or source failure will appear here as an actual issue.")
@@ -391,8 +388,8 @@ struct LocalAIView: View {
 
     private var feedsCard: some View {
         AICard {
-            Text("Official source list").font(.title3.weight(.semibold))
-            Text("Ten free public feeds, ranked qualitatively by publisher reliability and publication speed. Choose the sources you want. Auto-refresh checks only enabled feeds, at most every 15 minutes while GrowthDesk is open. Headlines stay on your Mac until you preview and approve sharing them.")
+            Text("Public source list").font(.title3.weight(.semibold))
+            Text("Ten free public feeds, ranked qualitatively by publisher reliability and publication speed. Choose the sources you want. Auto-refresh checks only enabled feeds, at most every 15 minutes while GrowthDesk is open. Headlines reach local Ollama only when you select that section and click Ask.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Toggle("Refresh selected feeds automatically", isOn: Binding(
@@ -421,6 +418,7 @@ struct LocalAIView: View {
                             }))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 3) {
+                        Text(text(source, "reliability")).font(.caption).foregroundStyle(.secondary)
                         Text(text(source, "speed")).font(.caption).foregroundStyle(.secondary)
                         if let fetched = source["fetched_at"] as? String {
                             Text("Last fetched: \(fetched)").font(.caption2).foregroundStyle(.secondary)
@@ -454,7 +452,7 @@ struct LocalAIView: View {
     private var chatCard: some View {
         AICard {
             Text("Ask the local model").font(.title3.weight(.semibold))
-            Text("Ollama gets no GrowthDesk data unless you preview and confirm a one-time snapshot. The private portfolio section includes only the manual holdings and cash you entered, plus your risk limits; broker credentials and orders remain excluded.")
+            Text("Your selected sections are sent to Ollama on this Mac only when you click Ask. Selections remain saved between tabs. The private portfolio section includes your manually entered holdings, cash, and risk limits; broker credentials and orders are excluded.")
                 .font(.callout).foregroundStyle(.secondary)
             if !flag(backend.ollamaStatus, "can_ask") {
                 Label("Model not ready: \(backend.ollamaNotice)", systemImage: "exclamationmark.triangle.fill")
@@ -462,7 +460,7 @@ struct LocalAIView: View {
                 Button("Check Ollama again") {
                     Task {
                         await backend.checkOllama()
-                        if !models.contains(selectedModel) { selectedModel = models.first ?? "" }
+                        if !models.isEmpty && !models.contains(selectedModel) { selectedModel = models.first ?? "" }
                     }
                 }
             }
@@ -474,48 +472,35 @@ struct LocalAIView: View {
                 .frame(minHeight: 90, maxHeight: 130)
                 .padding(5)
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.2)) }
+            Text("Optional data for this question").font(.headline)
+            Text("Turn on the sections you want the model to use. Clear all switches for a question without GrowthDesk data. Clicking Ask sends the selected sections once; merely changing a switch sends nothing.")
+                .font(.callout).foregroundStyle(.secondary)
+            ForEach(sectionLabels) { section in
+                Toggle(section.label, isOn: Binding(
+                    get: { selectedSections.contains(section.id) },
+                    set: { value in
+                        var chosen = selectedSections
+                        if value { chosen.insert(section.id) }
+                        else { chosen.remove(section.id) }
+                        selectedSections = chosen
+                    }))
+            }
             HStack {
-                Button("Ask without GrowthDesk data") {
-                    Task { await backend.askOllama(model: selectedModel, question: question) }
-                }.disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty ||
-                            question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
+                Button(selectedSections.isEmpty ? "Ask without GrowthDesk data" : "Ask with selected data") {
+                    let ordered = sectionLabels.map(\.id).filter { selectedSections.contains($0) }
+                    Task { await backend.askOllama(model: selectedModel, question: question,
+                                                   sections: ordered) }
+                }.buttonStyle(.borderedProminent)
+                    .disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty ||
+                              question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
                 Button("Check answer") { Task { await backend.checkOllamaAnswer() } }
                 Spacer()
-                Text("No results shared by default").font(.caption).foregroundStyle(.secondary)
             }
             if backend.ollamaBusy { ProgressView("Waiting for the local model…") }
             if !backend.ollamaNotice.isEmpty {
                 Text(backend.ollamaNotice).font(.callout)
                     .foregroundStyle(text(backend.ollamaResult, "status") == "error" ? Color.orange : Color.secondary)
                     .textSelection(.enabled)
-            }
-            Divider()
-            Text("Optional one-question data share").font(.headline)
-            Text("Choose data, preview the exact snapshot, then confirm a one-time send. The private portfolio is never selected automatically. Nothing is attached to ordinary questions.")
-                .font(.callout).foregroundStyle(.secondary)
-            ForEach(sectionLabels) { section in
-                Toggle(section.label, isOn: Binding(
-                    get: { selectedSections.contains(section.id) },
-                    set: { value in
-                        if value { selectedSections.insert(section.id) }
-                        else { selectedSections.remove(section.id) }
-                        backend.ollamaPrepared = [:]
-                    }))
-            }
-            Button("Preview selected data") {
-                let ordered = sectionLabels.map(\.id).filter { selectedSections.contains($0) }
-                Task { await backend.prepareOllamaShare(ordered) }
-            }.disabled(selectedSections.isEmpty)
-            if !shareID.isEmpty {
-                Text("Exact snapshot ready for one use; expires at \(text(backend.ollamaPrepared, "expires_at"))")
-                    .font(.caption).foregroundStyle(.secondary)
-                ScrollView {
-                    Text(previewText).font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 240)
-                Button("Review and send this snapshot once") { confirmShare = true }
-                    .disabled(!flag(backend.ollamaStatus, "can_ask") || selectedModel.isEmpty ||
-                              question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || backend.ollamaBusy)
             }
             if text(backend.ollamaResult, "status") == "done" {
                 Divider()
@@ -537,7 +522,7 @@ struct LocalAIView: View {
             if !backend.modelNotes.isEmpty {
                 DisclosureGroup("Saved research notes (\(backend.modelNotes.count))") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Notes are included in a later model question only when you preview and approve the decision-notes section. Review them for anything you typed previously.")
+                        Text("Saved notes are sent with a later question only when you select Decision notes and click Ask. Check notes for personal details you previously typed.")
                             .font(.caption).foregroundStyle(.secondary)
                         ForEach(Array(backend.modelNotes.prefix(5).enumerated()), id: \.offset) { _, note in
                             Divider()
@@ -550,12 +535,4 @@ struct LocalAIView: View {
         }
     }
 
-    private var previewText: String {
-        guard let value = backend.ollamaPrepared["preview"],
-              JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value,
-                                                     options: [.prettyPrinted, .sortedKeys]),
-              let output = String(data: data, encoding: .utf8) else { return "Preview unavailable" }
-        return output
-    }
 }

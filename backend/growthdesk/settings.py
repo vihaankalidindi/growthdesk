@@ -109,7 +109,8 @@ class SettingsStore:
     def get(self) -> dict:
         with self.lock:
             config = json.loads(self.db.execute("SELECT value_json FROM configuration WHERE id=1").fetchone()[0])
-            config.setdefault("ai_sources", [])
+            config["ai_sources"] = [source_id for source_id in config.get("ai_sources", [])
+                                    if source_id in SOURCE_BY_ID]
             config.setdefault("ai_auto_refresh", True)
             config.setdefault("stock_watchlist", [])
             config.setdefault("manual_cash", None)

@@ -3,6 +3,7 @@ import tempfile
 import threading
 import unittest
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from unittest.mock import patch
 from pathlib import Path
 from urllib.error import HTTPError
@@ -15,12 +16,26 @@ from growthdesk.risk import RiskDecision
 
 
 class ServerTests(unittest.TestCase):
+    def test_order_page_check_is_read_only_and_explains_missing_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = Service(root / "data", root / "reports", Path(__file__).parent)
+            try:
+                with patch("growthdesk.server.AlpacaAdapter") as broker:
+                    result = service.order_check()
+                    broker.assert_not_called()
+                self.assertFalse(result["can_request_proposal"])
+                self.assertIn("Generate fetches it", " ".join(result["reasons"]))
+                self.assertEqual(service.settings.proposals(), [])
+            finally:
+                service.close()
+
     def test_stock_comparison_uses_common_paths_and_keeps_holdings_out_of_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             service = Service(root / "data", root / "reports", Path(__file__).parent)
             try:
-                start = date.today() - timedelta(days=449)
+                start = datetime.now(ZoneInfo("America/New_York")).date() - timedelta(days=449)
                 bars = [Bar((start + timedelta(days=index)).isoformat(),
                             100 + index * 0.02, 101 + index * 0.02,
                             99 + index * 0.02, 100 + index * 0.02,

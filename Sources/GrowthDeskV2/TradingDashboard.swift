@@ -4,6 +4,8 @@ import Security
 import SwiftUI
 
 enum DeskPage: String, CaseIterable {
+    case localAI = "Local AI"
+    case guide = "Guide"
     case overview = "Overview"
     case paper = "Paper trading"
     case positions = "Positions"
@@ -12,8 +14,6 @@ enum DeskPage: String, CaseIterable {
     case risk = "Risk & controls"
     case brokers = "Brokers"
     case journal = "Journal"
-    case localAI = "Local AI"
-    case guide = "Guide"
 
     var icon: String {
         switch self {
@@ -124,15 +124,16 @@ private struct MetricTile: View {
 struct TradingDashboard: View {
     @ObservedObject var backend: AppBackend
     @AppStorage("GrowthDeskHasSeenGuide") private var hasSeenGuide = false
-    @State private var page = DeskPage.overview
+    @AppStorage("GrowthDeskCurrentPage") private var page = DeskPage.localAI
+    @AppStorage("GrowthDeskGuideSection") private var guideSection = "Start paper trading"
     @State private var confirmReplay = false
-    @State private var liveCapital = ""
-    @State private var maxLoss = ""
-    @State private var ibkrAccount = ""
-    @State private var holdingTicker = ""
-    @State private var holdingShares = ""
-    @State private var holdingDate = ""
-    @State private var manualCashInput = ""
+    @AppStorage("GrowthDeskLiveCapitalDraft") private var liveCapital = ""
+    @AppStorage("GrowthDeskMaxLossDraft") private var maxLoss = ""
+    @AppStorage("GrowthDeskIBKRAccountDraft") private var ibkrAccount = ""
+    @AppStorage("GrowthDeskHoldingTickerDraft") private var holdingTicker = ""
+    @AppStorage("GrowthDeskHoldingSharesDraft") private var holdingShares = ""
+    @AppStorage("GrowthDeskHoldingDateDraft") private var holdingDate = ""
+    @AppStorage("GrowthDeskCashDraft") private var manualCashInput = ""
     @State private var holdingToRemove = ""
     @State private var confirmHoldingRemoval = false
 
@@ -348,8 +349,14 @@ struct TradingDashboard: View {
                     Button("Run replay") { confirmReplay = true }
                         .buttonStyle(.borderedProminent).disabled(backend.busy)
                 }
+                Text("This is a fixed test of the same SPY/QQQ rule from \(text(backend.paper, "start")) through \(text(backend.paper, "end")). Repeating it on the same data and seed gives the same chart. It is separate from your Alpaca paper balance.")
+                    .font(.callout)
+                if let runAt = backend.paper["run_at"] as? String {
+                    Text("Last recalculated \(runAt)").font(.caption).foregroundStyle(.secondary)
+                }
                 Text("This replay uses adjusted prices, modeled spread and ATR slippage, limit orders, partial fills, and sell fee allowance. No queue position, latency, deep book, price improvement, or market impact is modeled.")
                     .font(.callout).foregroundStyle(.secondary)
+                Button("Test another ticker in Local AI") { page = .localAI }
                 Text("Paper profit does not prove this will make money live.")
                     .font(.headline).foregroundStyle(Palette.orange)
             }
@@ -384,6 +391,8 @@ struct TradingDashboard: View {
                     Button("Sync paper account") { Task { await backend.syncPaper() } }
                         .disabled(backend.busy)
                 }
+                Text("Alpaca is the broker sandbox for new paper orders and daily account marks. Connect its paper keys in Brokers, request a proposal in Orders during market hours, approve it if one appears, then sync after the session. Syncing without a filled order or new completed session cannot change this account history.")
+                    .font(.callout)
                 Button("View full forward paper report") { Task { await backend.viewForwardReport() } }
                     .disabled(backend.busy)
             }
@@ -449,13 +458,29 @@ struct TradingDashboard: View {
                 Text("A proposal is not an order. Recheck its size, limit, stop and target before approving. A submitted order is not a fill.")
                     .font(.callout).foregroundStyle(.secondary)
                 if text(backend.settings, "broker") == "alpaca" {
-                    Button("Generate current ETF signal") { Task { await backend.proposeOrder() } }
+                    Text(text(backend.orderCheck, "headline", fallback: "Checking the current ETF rule…"))
+                        .font(.headline)
+                    if let signal = backend.orderCheck["signal"] as? String {
+                        Text("Rule target: \(signal.uppercased()) · data through \(text(backend.orderCheck, "as_of")) · \(text(backend.orderCheck, "source"))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    let reasons = backend.orderCheck["reasons"] as? [String] ?? []
+                    ForEach(reasons, id: \.self) { reason in
+                        Label(reason, systemImage: "info.circle")
+                            .font(.callout).foregroundStyle(Palette.orange)
+                    }
+                    HStack {
+                        Button("Refresh saved proposals") { Task { await backend.loadOrderCheck() } }
+                        Button("Generate ETF proposal") { Task { await backend.proposeOrder() } }
                         .buttonStyle(.borderedProminent).disabled(backend.busy)
+                    }
                     if text(backend.settings, "mode") == "live" {
                         Button("Sync live account and order fills") { Task { await backend.syncLive() } }
                             .disabled(backend.busy)
                     }
-                    Text("Uses an Alpaca IEX quote, fresh daily history, account equity and the independent risk engine. Entries are only prepared during the US session after 9:45 a.m. Eastern.")
+                    Text("The rule only considers SPY or QQQ. Generate also checks Alpaca's current quote, account, holdings, and risk limits, so it can still return no proposal. It sends nothing unless you approve, except when Paper ETF approval is set to Auto.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(text(backend.orderCheck, "next_step", fallback: "Opening this page never places an order."))
                         .font(.caption).foregroundStyle(.secondary)
                     if !backend.orderNotice.isEmpty {
                         Label(backend.orderNotice, systemImage: backend.orderNoticeIsError ? "exclamationmark.triangle.fill" : "info.circle")
@@ -526,13 +551,14 @@ struct TradingDashboard: View {
                 }
             }
         }
+        .task { await backend.loadOrderCheck() }
     }
 
     private var positionsPage: some View {
         VStack(alignment: .leading, spacing: 18) {
             DeskCard {
                 Text("My stocks · private on this Mac").font(.title3.weight(.semibold))
-                Text("Enter a ticker, the shares you own, and when you bought them. These entries are separate from Alpaca paper positions and are never added automatically to Ollama previews. GrowthDesk does not place a Fidelity order from this list.")
+                Text("Enter a ticker, the shares you own, and when you bought them. These entries are separate from Alpaca paper positions. They reach local Ollama only when you select My shares and click Ask. GrowthDesk does not place a Fidelity order from this list.")
                     .font(.callout).foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 175), spacing: 10)], alignment: .leading) {
                     TextField("Ticker, e.g. AAPL", text: $holdingTicker)
@@ -794,7 +820,7 @@ struct TradingDashboard: View {
                 Spacer()
                 Button("Review with local model") {
                     backend.pendingAIQuestion = "Review these historical paper decisions and outcomes in 2–3 simple sentences. What should be tested next, and what remains uncertain?"
-                    backend.pendingAIPreviewSections = ["lessons"]
+                    backend.pendingAISections = ["lessons"]
                     page = .localAI
                 }.disabled(notes.isEmpty)
             }
@@ -817,24 +843,27 @@ struct TradingDashboard: View {
     private var strategyPage: some View {
         VStack(alignment: .leading, spacing: 18) {
             DeskCard {
-                Text("How your choices affect a trade").font(.headline)
-                Text("Strategy switches choose which tested rules may run. Your loss comfort, position size, and drawdown settings are in Risk & controls. The independent risk engine checks those limits before any admitted order; turning on a blocked stock strategy does not create stock orders.")
+                Text("What this page does").font(.title3.weight(.semibold))
+                Text("A strategy is a fixed rule for choosing a trade. Right now only Dual momentum can make an Alpaca SPY/QQQ order proposal. The other rows show research or rules that failed the required test. Their switches cannot unlock stock trades. Your loss limits live in Risk & controls.")
                     .font(.callout).foregroundStyle(.secondary)
-                Button("Open Risk & controls") { page = .risk }
+                HStack {
+                    Button("Open Risk & controls") { page = .risk }
+                    Button("Research my tickers") { page = .localAI }
+                }
             }
             DeskCard {
                 HStack {
                     VStack(alignment: .leading) {
-                        Text("Fixed-period research").font(.title3.weight(.semibold))
-                        Text("Development through 2014, later evaluation from 2015, net of modeled costs.")
+                        Text("Why these five?").font(.headline)
+                        Text("They were the initial momentum, quality, trend, and short-term reversal candidates. More ideas need honest later-period and paper tests before they can affect an order.")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Refresh free data") { Task { await backend.runResearch() } }
                         .disabled(backend.busy)
                 }
-                Text("Stocks use a surviving-company list. Quality lacks dated historical fundamentals. Those rules remain blocked from paper despite any attractive retrospective returns.")
-                    .font(.callout).foregroundStyle(Palette.orange)
+                Text("The historical scorecards below include costs. They do not predict your next return. Stock momentum and quality are blocked because their historical inputs are not reliable enough.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             ForEach(["dual_momentum", "cross_sectional_momentum", "quality_profitability",
                      "etf_trend", "etf_mean_reversion"], id: \.self) { name in
@@ -845,34 +874,61 @@ struct TradingDashboard: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(name.replacingOccurrences(of: "_", with: " ").capitalized)
                                 .font(.headline)
-                            Text(text(item, "reason")).font(.caption).foregroundStyle(.secondary)
+                            Text(strategySummary(name)).font(.callout)
+                            Text(strategyStatus(name)).font(.caption.weight(.semibold))
+                                .foregroundStyle(name == "dual_momentum" ? Palette.mint : Palette.orange)
                         }
                         Spacer()
-                        Toggle("Paper", isOn: setting("strategies." + name,
-                            in: object(backend.settings, "strategies"), key: name))
-                            .toggleStyle(.switch).disabled(!flag(item, "paper_enabled"))
-                    }
-                    if later.isEmpty {
-                        Text("No valid historical test is available.")
-                            .foregroundStyle(Palette.orange)
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 12)]) {
-                            metric("Return", percent(number(later, "total_return")), "chart.line.uptrend.xyaxis")
-                            metric("CAGR", percent(number(later, "cagr")), "calendar")
-                            metric("Net Sharpe", metricNumber(number(later, "sharpe")), "waveform.path.ecg")
-                            metric("Net Sortino", metricNumber(number(later, "sortino")), "chart.bar")
-                            metric("Max drawdown", percent(number(later, "max_drawdown")), "arrow.down.right")
-                            metric("Win rate", percent(number(later, "win_rate")), "checkmark.circle")
-                            metric("Profit factor", metricNumber(number(later, "profit_factor")), "divide.circle")
-                            metric("Trades", "\(Int(number(later, "trades") ?? 0))", "number")
-                            metric("Average hold", "\(metricNumber(number(later, "average_holding_sessions"), digits: 1)) sessions", "clock")
+                        if name == "dual_momentum" {
+                            Toggle("Use for ETF Orders", isOn: setting("strategies." + name,
+                                in: object(backend.settings, "strategies"), key: name))
+                                .toggleStyle(.switch).disabled(!flag(item, "paper_enabled"))
                         }
-                        let stress = object(item, "stress")
-                        Text("Calendar stress returns: 2008 \(percent(number(stress, "2008"))) · 2020 \(percent(number(stress, "2020"))) · 2022 \(percent(number(stress, "2022")))")
-                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("Why this status and how did it test?") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(text(item, "reason")).font(.callout).foregroundStyle(.secondary)
+                            if later.isEmpty {
+                                Text("No valid historical test is available.")
+                                    .foregroundStyle(Palette.orange)
+                            } else {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 12)]) {
+                                    metric("Return", percent(number(later, "total_return")), "chart.line.uptrend.xyaxis")
+                                    metric("CAGR", percent(number(later, "cagr")), "calendar")
+                                    metric("Net Sharpe", metricNumber(number(later, "sharpe")), "waveform.path.ecg")
+                                    metric("Net Sortino", metricNumber(number(later, "sortino")), "chart.bar")
+                                    metric("Max drawdown", percent(number(later, "max_drawdown")), "arrow.down.right")
+                                    metric("Win rate", percent(number(later, "win_rate")), "checkmark.circle")
+                                    metric("Profit factor", metricNumber(number(later, "profit_factor")), "divide.circle")
+                                    metric("Trades", "\(Int(number(later, "trades") ?? 0))", "number")
+                                    metric("Average hold", "\(metricNumber(number(later, "average_holding_sessions"), digits: 1)) sessions", "clock")
+                                }
+                                let stress = object(item, "stress")
+                                Text("Calendar stress returns: 2008 \(percent(number(stress, "2008"))) · 2020 \(percent(number(stress, "2020"))) · 2022 \(percent(number(stress, "2022")))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.padding(.top, 10)
                     }
                 }
             }
+        }
+    }
+
+    private func strategySummary(_ name: String) -> String {
+        switch name {
+        case "dual_momentum": return "Compare SPY and QQQ over roughly a year. Consider the stronger one only if its return was positive; otherwise stay in cash."
+        case "cross_sectional_momentum": return "Rank stocks by past returns and scale the position down when price swings are larger."
+        case "quality_profitability": return "Favor companies with stronger published profits. Historical filings were insufficient to test it fairly."
+        case "etf_trend": return "Look for an ETF breaking above its recent price range while its longer trend is positive."
+        default: return "Look for a short-term rebound after a liquid ETF falls. The later historical test was too weak."
+        }
+    }
+
+    private func strategyStatus(_ name: String) -> String {
+        switch name {
+        case "dual_momentum": return "Connected to Orders for SPY/QQQ paper proposals"
+        case "etf_trend": return "Historical test passed; no Orders or replay control yet"
+        default: return "Research only · cannot create an order"
         }
     }
 
@@ -1033,7 +1089,7 @@ struct TradingDashboard: View {
                     Text("IBKR paper").tag("ibkr")
                     Text("Fidelity manual").tag("fidelity")
                 }.pickerStyle(.segmented)
-                Text("Alpaca uses separate paper and live API keys. Fidelity signals are manual and the agent did not place them.")
+                Text("Alpaca is the separate practice broker for new paper orders. It does not run the historical replay. Connect paper keys, generate a proposal in Orders during market hours, and sync the paper account after a completed session. Fidelity is read only here; any Fidelity order is manual.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             DeskCard {
@@ -1068,6 +1124,15 @@ struct TradingDashboard: View {
                 Text("Fidelity through SnapTrade Personal").font(.headline)
                 Text("Read-only account data uses the user-authorized SnapTrade connection. Enter Fidelity credentials only in the approved connection flow, never in this app. Orders are placed by you at Fidelity.")
                     .font(.callout).foregroundStyle(.secondary)
+                Text("1. Get a Personal client ID and consumer key from SnapTrade. 2. Save both fields below. 3. Open the approved connection portal and select Fidelity there. 4. Return here and click Read account; then check Positions → Refresh from selected broker.")
+                    .font(.callout)
+                HStack {
+                    Link("SnapTrade setup", destination: URL(string: "https://docs.snaptrade.com/docs/personal-api-key")!)
+                    Button("Full Fidelity guide") {
+                        guideSection = "Connect Fidelity"
+                        page = .guide
+                    }
+                }
                 KeychainEditor(service: "GrowthDesk.SnapTrade.ClientId", label: "Personal client ID",
                                onSave: { Task { await backend.refreshKeychainSecrets() } })
                 KeychainEditor(service: "GrowthDesk.SnapTrade.ConsumerKey", label: "Personal consumer key",
@@ -1081,6 +1146,8 @@ struct TradingDashboard: View {
                 if !backend.fidelity.isEmpty {
                     Text("Connected investment accounts  \((backend.fidelity["accounts"] as? [Any] ?? []).count)")
                 }
+                Text("This connection never fills My stocks automatically and cannot place Fidelity orders.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             DeskCard {
                 Text("IBKR paper").font(.headline)

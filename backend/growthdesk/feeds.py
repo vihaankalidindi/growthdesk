@@ -1,4 +1,4 @@
-"""Opt-in cached RSS headlines from ten verified public primary-source feeds."""
+"""Opt-in cached RSS headlines from ten free public feeds."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -20,33 +20,43 @@ from .net import open_https
 SOURCES = (
     {"id": "nasdaq_halts", "name": "Nasdaq trade halts", "rank": 1,
      "url": "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts",
+     "reliability": "Official exchange notice",
      "speed": "Feed updates each trading minute; GrowthDesk checks at most every 15 minutes"},
-    {"id": "sec_xbrl", "name": "SEC structured filings", "rank": 2,
-     "url": "https://www.sec.gov/Archives/edgar/xbrlrss.all.xml",
-     "speed": "SEC feed updates about every 10 minutes during filing hours"},
-    {"id": "nasdaq_alerts", "name": "Nasdaq trader alerts", "rank": 3,
+    {"id": "nasdaq_alerts", "name": "Nasdaq trader alerts", "rank": 2,
      "url": "https://www.nasdaqtrader.com/rss.aspx?feed=currentheadlines&categorylist=0",
+     "reliability": "Official exchange notice",
      "speed": "Published as Nasdaq posts alerts"},
-    {"id": "fed_monetary", "name": "Federal Reserve monetary policy", "rank": 4,
+    {"id": "fed_monetary", "name": "Federal Reserve monetary policy", "rank": 3,
      "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
+     "reliability": "Official central-bank release",
      "speed": "Published with official policy releases"},
-    {"id": "sec_gaap", "name": "SEC financial statements", "rank": 5,
-     "url": "https://www.sec.gov/Archives/edgar/usgaap.rss.xml",
-     "speed": "SEC feed updates about every 10 minutes during filing hours"},
-    {"id": "fed_press", "name": "Federal Reserve press releases", "rank": 6,
+    {"id": "yahoo_market", "name": "Yahoo Finance market headlines", "rank": 4,
+     "url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=SPY,QQQ&region=US&lang=en-US",
+     "reliability": "Market-news aggregation; verify original story",
+     "speed": "Ticker-linked headlines; publication varies by publisher"},
+    {"id": "marketwatch_pulse", "name": "MarketWatch MarketPulse", "rank": 5,
+     "url": "https://feeds.marketwatch.com/marketwatch/marketpulse/",
+     "reliability": "Financial-news publisher; verify original story",
+     "speed": "Market updates as published"},
+    {"id": "nasdaq_markets", "name": "Nasdaq markets news", "rank": 6,
+     "url": "https://www.nasdaq.com/feed/rssoutbound?category=Markets",
+     "reliability": "Exchange-hosted market reporting and commentary",
+     "speed": "Market articles as published"},
+    {"id": "fed_press", "name": "Federal Reserve press releases", "rank": 7,
      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+     "reliability": "Official central-bank release",
      "speed": "Published with official releases"},
-    {"id": "bls_latest", "name": "BLS latest economic numbers", "rank": 7,
-     "url": "https://www.bls.gov/feed/bls_latest.rss",
-     "speed": "Published with scheduled statistical releases"},
     {"id": "bea_releases", "name": "BEA economic releases", "rank": 8,
      "url": "https://apps.bea.gov/rss/rss.xml",
+     "reliability": "Official economic release",
      "speed": "Published with scheduled economic releases"},
     {"id": "fed_speeches", "name": "Federal Reserve speeches", "rank": 9,
      "url": "https://www.federalreserve.gov/feeds/speeches.xml",
+     "reliability": "Official central-bank speech",
      "speed": "Published when speeches are posted"},
     {"id": "stl_fed_analysis", "name": "St. Louis Fed analysis", "rank": 10,
      "url": "https://www.stlouisfed.org/rss/page%20resources/publications/blog-entries",
+     "reliability": "Federal Reserve research commentary",
      "speed": "Periodic analysis, not a breaking-news feed"},
 )
 SOURCE_BY_ID = {source["id"]: source for source in SOURCES}
@@ -150,7 +160,7 @@ class FeedCache:
             sources = []
             for source in SOURCES:
                 cached = self.data.get(source["id"], {})
-                sources.append({**source, "reliability": "Official primary publisher",
+                sources.append({**source,
                                 "enabled": source["id"] in enabled_ids,
                                 "checked_at": cached.get("checked_at"),
                                 "fetched_at": cached.get("fetched_at"),
