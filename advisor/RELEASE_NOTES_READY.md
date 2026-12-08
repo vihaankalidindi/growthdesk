@@ -1,0 +1,3 @@
+GrowthDesk Advisor 1.0.0 Alpha is a personal, guide-only local app. It never connects to a brokerage or places a trade. Enter holdings manually or by CSV, set your limits, refresh public market data, and review a bounded Top Pick. Optional local Ollama sharing starts off. The SPY comparison uses today's holdings and is not your actual return. Investing can lose money.
+
+**Apple Silicon Mac:** Download the PKG installer, then open GrowthDesk Advisor from Applications. Python and Xcode are not needed to run the installed app. The installer is ad-hoc signed and not Apple notarized; Control-click and choose **Open** if macOS asks. The ZIP contains the same Mac app. The source ZIP is available for users who prefer to run it with Python 3.11–3.14.

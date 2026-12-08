@@ -13,7 +13,29 @@ permissions:
   contents: write
 
 jobs:
+  source-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package source without private data
+        run: python3 advisor/Scripts/package-source.py
+      - name: Publish alpha source download
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(cat advisor/VERSION)"
+          asset="dist/GrowthDesk-Advisor-$version-source.zip"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            gh release upload "v$version" "$asset" --clobber
+          else
+            gh release create "v$version" "$asset" \
+              --target "$GITHUB_SHA" --prerelease \
+              --title 'GrowthDesk Advisor 1.0.0 Alpha' \
+              --notes-file advisor/RELEASE_NOTES_PENDING.md
+          fi
   macos-advisor:
+    needs: source-release
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -43,9 +65,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(cat advisor/VERSION)"
-          gh release create "v$version" \
+          gh release upload "v$version" \
             "dist/GrowthDesk-Advisor-Apple-Silicon-$version.pkg" \
             "dist/GrowthDesk-Advisor-Apple-Silicon-$version.zip" \
-            --target "$GITHUB_SHA" --prerelease \
-            --title 'GrowthDesk Advisor 1.0.0 Alpha' \
-            --notes 'Personal, guide-only alpha. It never connects to a brokerage or places a trade. Enter holdings manually or by CSV, set your limits, refresh public data, and review a bounded Top Pick. Optional local Ollama sharing is off by default. The SPY comparison uses today’s holdings and is not your actual return. Download the PKG for Apple Silicon; Python and Xcode are included or unnecessary on your Mac. This installer is ad-hoc signed and not Apple notarized; Control-click it and choose Open if macOS asks. Investing can lose money.'
+            --clobber
+          gh release edit "v$version" --notes-file advisor/RELEASE_NOTES_READY.md
