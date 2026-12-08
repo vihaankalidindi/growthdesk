@@ -80,6 +80,8 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
             delayed.append(ticker)
         if not payload:
             rows.append({"ticker": ticker, "shares": holding["shares"],
+                         "asset_type": "unknown",
+                         "provider": None, "fallback_reason": None,
                          "price": None, "value": None, "weight_pct": None,
                          "sector": None, "day_change_pct": None,
                          "gain_dollars": None, "gain_pct": None,
@@ -92,7 +94,10 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
         cost = Decimal(holding["cost_basis"]) if holding["cost_basis"] is not None else None
         previous = Decimal(payload["previous_close"]) if payload.get("previous_close") else None
         day_change = (price / previous - 1) * 100 if previous and previous > 0 else None
-        row = {"ticker": ticker, "shares": holding["shares"], "price": str(price),
+        row = {"ticker": ticker, "shares": holding["shares"],
+               "asset_type": payload.get("asset_type", "unknown"),
+               "provider": payload.get("provider"),
+               "fallback_reason": payload.get("fallback_reason"), "price": str(price),
                "value": str(value), "weight_pct": None,
                "sector": payload.get("sector"), "day_change_pct": _pct(day_change) if day_change is not None else None,
                "gain_dollars": str((price - cost) * Decimal(holding["shares"])) if cost else None,
@@ -144,16 +149,19 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
             row["weight_pct"] = _pct(exact_weight)
             if profile and exact_weight > Decimal(profile["max_position_pct"]):
                 signals.append({"kind": "position_concentration", "ticker": row["ticker"],
-                                "severity": "warning", "title": f"{row['ticker']} exceeds your single-stock limit",
+                                "severity": "warning", "title": f"{row['ticker']} exceeds your single-holding limit",
                                 "evidence": {"weight_pct": row["weight_pct"],
                                              "limit_pct": profile["max_position_pct"],
                                              "data_status": row["data_status"], "as_of": row["as_of"]},
                                 "explanation": "This holding is a larger share of your portfolio than you selected."})
     sectors = {}
-    sector_complete = complete and all(row["sector"] for row in priced)
+    # ETF sector look-through is not available; a missing ETF sector is expected.
+    # Direct-stock sector weights still use the value of the full portfolio.
+    sector_complete = complete and all(row["asset_type"] == "etf" or row["sector"] for row in priced)
     if sector_complete:
         for row in priced:
-            sectors[row["sector"]] = sectors.get(row["sector"], Decimal(0)) + Decimal(row["value"])
+            if row["asset_type"] != "etf":
+                sectors[row["sector"]] = sectors.get(row["sector"], Decimal(0)) + Decimal(row["value"])
         exact_sector_weights = {name: value / partial_value * 100 for name, value in sectors.items()}
         sectors = {name: _pct(value) for name, value in exact_sector_weights.items()}
         for name, weight in sectors.items():
@@ -172,6 +180,7 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
             "complete": complete, "unavailable_tickers": unavailable,
             "delayed_tickers": delayed, "last_refresh": newest_refresh.isoformat() if newest_refresh else None,
             "daily_review_due": due, "sector_complete": sector_complete,
+            "sector_scope_note": "Sector checks cover directly held stocks only; ETF constituent exposure is not measured.",
             "sector_weights_pct": sectors, "positions": rows, "lookback": lookback,
             "signals": signals, "top_pick": None,
             "disclaimer": "Signals are observations, not recommendations. Prices can be delayed; investing can lose money."}

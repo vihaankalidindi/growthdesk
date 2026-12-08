@@ -141,6 +141,7 @@ class NasdaqProvider:
             except ValueError:
                 pass
         return {"ticker": ticker, "provider": self.name, "price": price,
+                "asset_type": "etf" if asset_class == "etf" else "stock",
                 "as_of": as_of, "is_real_time": primary.get("isRealTime") is True,
                 "previous_close": number(_nasdaq_value(details, "PreviousClose")),
                 "sector": _nasdaq_value(details, "Sector"),
@@ -180,6 +181,8 @@ class YahooProvider:
                      "close": number(close)} for ts, close in zip(result["timestamp"], closes)
                     if number(close) is not None and Decimal(number(close)) > 0]
             return {"ticker": ticker, "provider": self.name, "price": price,
+                    "asset_type": "etf" if meta.get("instrumentType") == "ETF" else
+                    "stock" if meta.get("instrumentType") == "EQUITY" else "unknown",
                     "as_of": datetime.fromtimestamp(meta["regularMarketTime"], timezone.utc).isoformat()
                     if meta.get("regularMarketTime") else None,
                     "is_real_time": False,
@@ -193,9 +196,34 @@ class YahooProvider:
             raise MarketDataError("Yahoo price history was unavailable for this ticker") from error
 
 
+class NasdaqWithYahooFallback:
+    """Keep the free default usable when Nasdaq blocks or changes its public feed."""
+
+    name = "nasdaq"
+
+    def __init__(self, primary: MarketProvider | None = None,
+                 fallback: MarketProvider | None = None):
+        self.primary = primary or NasdaqProvider()
+        self.fallback = fallback or YahooProvider()
+
+    async def fetch(self, ticker: str) -> dict:
+        try:
+            quote = await self.primary.fetch(ticker)
+            if quote.get("as_of"):
+                return quote
+        except Exception:
+            pass  # The alternate source gets one chance; raw provider errors stay private.
+        try:
+            quote = await self.fallback.fetch(ticker)
+            quote["fallback_reason"] = "Nasdaq was unavailable; Yahoo daily data was used."
+            return quote
+        except Exception as error:
+            raise MarketDataError("Nasdaq and Yahoo were unavailable for this ticker. Check your connection and retry.") from error
+
+
 def make_provider(name: str) -> MarketProvider:
     if name == "nasdaq":
-        return NasdaqProvider()
+        return NasdaqWithYahooFallback()
     if name == "yahoo":
         return YahooProvider()
     raise ValueError("market_provider must be nasdaq or yahoo")

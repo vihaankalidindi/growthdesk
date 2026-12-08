@@ -8,7 +8,8 @@ import httpx
 
 from growthdesk_advisor.analysis import analyze, daily_review_due
 from growthdesk_advisor.app import create_app
-from growthdesk_advisor.market import MarketDataError, trailing_distribution_yield
+from growthdesk_advisor.market import MarketDataError, NasdaqWithYahooFallback, trailing_distribution_yield
+from growthdesk_advisor.refresh import refresh_due
 
 
 NOW = datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
@@ -18,7 +19,7 @@ def quote(ticker: str, price: str, sector: str = "Technology", *, as_of: datetim
     first = datetime(2026, 7, 1, tzinfo=timezone.utc)
     bars = [{"date": (first + timedelta(days=day)).date().isoformat(),
              "close": str(90 + day / 10)} for day in range(80)]
-    return {"ticker": ticker, "provider": "fixture", "price": price,
+    return {"ticker": ticker, "provider": "fixture", "asset_type": "stock", "price": price,
             "previous_close": "100", "as_of": as_of.isoformat(), "is_real_time": True,
             "sector": sector, "dividend_yield_pct": "1.2", "analyst_target": None,
             "earnings_date": None, "headlines": [], "bars": bars}
@@ -73,6 +74,17 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(result["delayed_tickers"], ["AAPL"])
         self.assertNotIn("large_price_move", [s["kind"] for s in result["signals"]])
 
+    def test_etf_without_a_single_sector_does_not_block_stock_sector_checks(self):
+        etf = {**quote("SCHD", "80", sector=None), "asset_type": "etf"}
+        market = {"AAPL": cache(quote("AAPL", "120")), "SCHD": cache(etf)}
+        holdings = [{"ticker": "AAPL", "shares": "1", "cost_basis": None},
+                    {"ticker": "SCHD", "shares": "1", "cost_basis": None}]
+        result = analyze(holdings, market, PROFILE, NOW)
+        self.assertTrue(result["sector_complete"])
+        self.assertEqual(result["sector_weights_pct"], {"Technology": "60.00"})
+        self.assertEqual(result["positions"][1]["asset_type"], "etf")
+        self.assertIn("ETF constituent exposure is not measured", result["sector_scope_note"])
+
     def test_upcoming_earnings_and_recent_headline_are_facts_not_trades(self):
         payload = quote("AAPL", "100")
         payload["earnings_date"] = "2026-12-10"
@@ -121,7 +133,7 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         self.app.state.store.close()
         self.temp.cleanup()
 
-    async def test_explicit_refresh_caches_and_reuses_data(self):
+    async def test_explicit_refresh_rechecks_while_background_refresh_reuses_cache(self):
         await self.client.post("/api/holdings", json={"ticker": "AAPL", "shares": "1.2"},
                                headers=self.headers)
         before = (await self.client.get("/api/state")).json()
@@ -130,8 +142,10 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/market/refresh", headers=self.headers)
         self.assertEqual(response.json()["refreshed"], 1)
         self.assertEqual((await self.client.get("/api/state")).json()["analysis"]["portfolio_value"], "144.0")
-        self.assertEqual((await self.client.post("/api/market/refresh", headers=self.headers)).json()["already_cached"], 1)
-        self.assertEqual(self.provider.calls, ["AAPL"])
+        self.assertEqual((await self.client.post("/api/market/refresh", headers=self.headers)).json()["refreshed"], 1)
+        self.assertEqual(self.provider.calls, ["AAPL", "AAPL"])
+        self.assertEqual((await refresh_due(self.app.state.store, self.provider))["already_cached"], 1)
+        self.assertEqual(self.provider.calls, ["AAPL", "AAPL"])
 
     async def test_failed_refresh_keeps_dated_quote_and_reports_failure(self):
         await self.client.post("/api/holdings", json={"ticker": "AAPL", "shares": "1"},
@@ -147,6 +161,46 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["portfolio_value"], "120")
         self.assertEqual(state["delayed_tickers"], ["AAPL"])
         self.assertEqual(state["positions"][0]["last_error"], "Source temporarily unavailable")
+
+    async def test_nasdaq_failure_uses_dated_yahoo_fallback(self):
+        class BrokenNasdaq:
+            name = "nasdaq"
+
+            async def fetch(self, ticker):
+                raise MarketDataError("Nasdaq blocked this request")
+
+        class YahooBackup:
+            name = "yahoo"
+
+            async def fetch(self, ticker):
+                return {**quote(ticker, "120"), "provider": "yahoo", "is_real_time": False}
+
+        provider = NasdaqWithYahooFallback(BrokenNasdaq(), YahooBackup())
+        self.app.state.provider = provider
+        await self.client.post("/api/holdings", json={"ticker": "AAPL", "shares": "1"},
+                               headers=self.headers)
+        result = (await self.client.post("/api/market/refresh", headers=self.headers)).json()
+        self.assertEqual(result["fallback_tickers"], ["AAPL"])
+        self.assertEqual(result["failed_tickers"], [])
+        state = (await self.client.get("/api/state")).json()["analysis"]
+        self.assertEqual(state["positions"][0]["provider"], "yahoo")
+        self.assertIn("Yahoo daily data", state["positions"][0]["fallback_reason"])
+
+    async def test_both_sources_unavailable_show_ticker_error(self):
+        class BrokenSource:
+            name = "nasdaq"
+
+            async def fetch(self, ticker):
+                raise MarketDataError("Provider unavailable")
+
+        self.app.state.provider = NasdaqWithYahooFallback(BrokenSource(), BrokenSource())
+        await self.client.post("/api/holdings", json={"ticker": "AAPL", "shares": "1"},
+                               headers=self.headers)
+        result = (await self.client.post("/api/market/refresh", headers=self.headers)).json()
+        self.assertEqual(result["failed_tickers"], ["AAPL"])
+        state = (await self.client.get("/api/state")).json()["analysis"]
+        self.assertIsNone(state["portfolio_value"])
+        self.assertIn("Nasdaq and Yahoo were unavailable", state["positions"][0]["last_error"])
 
 
 if __name__ == "__main__":

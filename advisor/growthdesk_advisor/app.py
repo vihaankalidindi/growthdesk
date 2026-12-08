@@ -274,8 +274,9 @@ def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = 
         summary["portfolio_value"] = result["portfolio_value"]
         summary["top_pick"] = advisor["top_pick"] if advisor else None
         summary["health"] = ("Setup in progress" if not profile or not holdings else
-                             "Checks incomplete" if not result["complete"] or not result["sector_complete"] else
+                             "Checks incomplete" if not result["complete"] else
                              "Review limits" if any(signal["severity"] == "warning" for signal in result["signals"]) else
+                             "Sector check incomplete" if not result["sector_complete"] else
                              "Prices delayed" if result["delayed_tickers"] else "Within saved limits")
         return {"app_name": "GrowthDesk", "phase": 5, "profile": profile,
                 "holdings": holdings, "portfolio_meta": portfolio_meta,
@@ -414,7 +415,7 @@ def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = 
 
     @app.post("/api/market/refresh", dependencies=[Depends(mutation)])
     async def refresh_market(db: PortfolioStore = Depends(store)):
-        return await refresh_due(db, app.state.provider)
+        return await refresh_due(db, app.state.provider, force=True)
 
     @app.post("/api/profile", dependencies=[Depends(mutation)])
     async def save_profile(value: ProfileInput, db: PortfolioStore = Depends(store)):

@@ -74,7 +74,8 @@ def candidates_for(holdings: list[dict], analysis: dict, profile: dict | None,
     total = Decimal(analysis["portfolio_value"])
     if total <= 0:
         raise AdviceUnavailable("The recorded portfolio value is unavailable.")
-    confidence = "low" if analysis["delayed_tickers"] or not analysis["sector_complete"] else "medium"
+    confidence = "low" if analysis["delayed_tickers"] or not analysis["sector_complete"] or \
+        any(row.get("asset_type") == "etf" for row in rows) else "medium"
     by_ticker = {holding["ticker"]: holding for holding in holdings}
     picks = []
     limit = Decimal(profile["max_position_pct"])
