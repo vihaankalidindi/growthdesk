@@ -1,6 +1,7 @@
 .runtime/
 .build/
 .release-build/
+.advisor-release-build/
 dist/*.app/
 dist/*.zip
 __pycache__/
@@ -9,4 +10,7 @@ __pycache__/
 *.sqlite-shm
 *.sqlite-wal
 .DS_Store
+advisor/.env
+advisor/config.json
+advisor/.venv/
 

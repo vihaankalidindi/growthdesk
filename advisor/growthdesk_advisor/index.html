@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="__CSRF_TOKEN__">
+  <title>GrowthDesk — Personal advisor</title>
+  <link rel="icon" type="image/png" href="/assets/app-icon.png">
+  <style>
+    :root { color-scheme: dark; --bg:#0c1316; --panel:#132024; --panel2:#192a2e; --text:#edf7f4; --muted:#9bb2ae; --mint:#64d9bb; --line:#294047; --warning:#f2ab60; --danger:#ff8989; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    button,input,select { font:inherit; }
+    button { cursor:pointer; }
+    :focus-visible { outline:3px solid var(--mint); outline-offset:2px; }
+    .shell { min-height:100vh; display:grid; grid-template-columns:230px minmax(0,1fr); }
+    aside { position:sticky; top:0; height:100vh; padding:24px 16px; background:var(--panel); border-right:1px solid var(--line); }
+    .brand { display:flex; align-items:center; gap:12px; margin:2px 4px 30px; font-weight:750; font-size:22px; letter-spacing:-.03em; }
+    .brand img { width:42px; height:42px; border-radius:10px; }
+    nav { display:grid; gap:7px; }
+    nav a { color:var(--text); text-decoration:none; padding:11px 14px; border-radius:9px; }
+    nav a:hover,nav a:focus-visible { background:#24423e; color:var(--mint); }
+    .aside-foot { position:absolute; bottom:22px; left:20px; right:20px; color:var(--muted); font-size:13px; }
+    .pill { display:inline-block; border:1px solid #37665a; background:#1b3a34; color:var(--mint); border-radius:50px; padding:5px 10px; font-size:12px; font-weight:700; }
+    main { width:min(1120px,100%); margin:0 auto; padding:36px clamp(18px,4vw,48px) 72px; }
+    header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:27px; }
+    h1 { font-size:clamp(30px,4vw,42px); line-height:1.12; letter-spacing:-.04em; margin:4px 0 6px; }
+    h2 { font-size:22px; letter-spacing:-.025em; margin:0; }
+    h3 { font-size:17px; margin:0; }
+    p { margin:6px 0 0; }
+    .muted { color:var(--muted); }
+    .eyebrow { color:var(--mint); text-transform:uppercase; letter-spacing:.12em; font-size:12px; font-weight:750; }
+    .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:22px; box-shadow:0 10px 30px #0001; }
+    .card.feature { background:linear-gradient(135deg,#17372f,#132024 58%); border-color:#326657; }
+    .stat { font-size:27px; font-weight:700; letter-spacing:-.03em; margin-top:8px; }
+    .section { margin-top:30px; scroll-margin-top:24px; }
+    .section-head { display:flex; justify-content:space-between; align-items:baseline; gap:16px; margin-bottom:14px; }
+    .section-head p { margin:0; }
+    .form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:15px; margin-top:18px; }
+    label { display:grid; gap:6px; font-size:14px; font-weight:650; }
+    input,select { min-width:0; width:100%; padding:11px 12px; border:1px solid #45615d; border-radius:9px; background:var(--bg); color:var(--text); }
+    input::placeholder { color:#80948f; }
+    .wide { grid-column:1/-1; }
+    .actions { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:18px; }
+    .primary,.secondary,.danger { border-radius:9px; padding:10px 15px; font-weight:700; }
+    .primary { color:#08241e; border:1px solid var(--mint); background:var(--mint); }
+    .primary:hover { background:#8be6d0; }
+    .secondary { color:var(--text); border:1px solid #45615d; background:var(--panel2); }
+    .danger { color:var(--danger); border:1px solid #874949; background:transparent; }
+    .table-wrap { overflow-x:auto; margin-top:14px; }
+    table { width:100%; border-collapse:collapse; min-width:590px; }
+    th,td { text-align:left; padding:12px 8px; border-bottom:1px solid var(--line); }
+    th { color:var(--muted); font-size:13px; font-weight:650; }
+    td:last-child { text-align:right; white-space:nowrap; }
+    .small-btn { font-size:13px; padding:6px 9px; margin-left:6px; }
+    .note { border-left:3px solid var(--warning); padding:9px 12px; background:#33271e; color:#f8d8b9; margin-top:15px; border-radius:4px; }
+    #notice { min-height:24px; margin-bottom:15px; color:var(--mint); }
+    #notice.error { color:var(--danger); }
+    .empty { color:var(--muted); padding:22px 0; }
+    .split { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+    .signal { padding:13px 0; border-bottom:1px solid var(--line); }
+    .signal:last-child { border-bottom:0; }
+    .signal strong { display:block; }
+    .badge-warn { color:var(--warning); font-weight:700; }
+    .data-table { min-width:1230px; }
+    details { border-top:1px solid var(--line); padding-top:13px; margin-top:14px; }
+    summary { cursor:pointer; color:var(--mint); font-weight:700; }
+    .facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin-top:12px; }
+    .fact { background:var(--panel2); border-radius:8px; padding:9px 11px; overflow-wrap:anywhere; }
+    .fact span { display:block; color:var(--muted); font-size:12px; }
+    .choice { border-top:1px solid var(--line); padding:12px 0; }
+    @media (prefers-color-scheme:light) {
+      :root { color-scheme:light; --bg:#f2f7f5; --panel:#fff; --panel2:#eaf4ef; --text:#17312c; --muted:#536f68; --mint:#156f5c; --line:#d4e5dc; --warning:#9b5400; --danger:#a93434; }
+      nav a:hover,nav a:focus-visible { background:#e3f2eb; }
+      .pill { background:#e6f6ee; }
+      .card.feature { background:linear-gradient(135deg,#e1f5e9,#fff 70%); border-color:#9bcfba; }
+      .primary { color:white; }
+      .primary:hover { background:#238c74; }
+      .note { color:#7b450b; background:#fff4de; }
+    }
+    @media (max-width:800px) {
+      .shell { display:block; }
+      aside { position:relative; height:auto; border-right:0; border-bottom:1px solid var(--line); padding:12px 18px; }
+      .brand { margin:0 0 10px; font-size:19px; }
+      .brand img { width:32px; height:32px; }
+      nav { display:flex; overflow-x:auto; }
+      nav a { white-space:nowrap; padding:8px 10px; }
+      .aside-foot { display:none; }
+      main { padding-top:24px; }
+      .grid,.split { grid-template-columns:1fr; }
+    }
+    @media (max-width:550px) { .form-grid,.facts { grid-template-columns:1fr; } header { display:block; } header .pill { margin-top:12px; } }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <aside>
+    <div class="brand"><img src="/assets/app-icon.png" alt=""><span>GrowthDesk</span></div>
+    <nav aria-label="Main navigation">
+      <a href="#home">Overview</a><a href="#advisor">Top Pick</a><a href="#portfolio">My portfolio</a><a href="#preferences">My goals &amp; limits</a><a href="#market">Market check</a><a href="#monitor">Monitoring</a><a href="#progress">Progress</a>
+    </nav>
+    <div class="aside-foot"><span class="pill">Guide only · Phase 5</span><p>Holdings stay on this computer. Market tickers go to the selected data source when you refresh or enable monitoring.</p></div>
+  </aside>
+  <main>
+    <header id="home"><div><div class="eyebrow">Personal growth advisor</div><h1>Your money, clearly.</h1><p class="muted">Your holdings, current data when available, and the facts worth checking.</p></div><span class="pill">No trades placed</span></header>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div class="grid">
+      <div class="card"><div class="muted">Portfolio value</div><div class="stat" id="portfolio-value">Not available yet</div><p class="muted" id="value-explain">Refresh prices to calculate your recorded shares' value.</p></div>
+      <div class="card feature"><div class="muted">Top Pick · risk review</div><div class="stat" id="top-pick-title">No suggestion yet</div><p id="top-pick-intro" class="muted">Add holdings and limits, then request a check below.</p><p class="muted" id="top-pick-source"></p></div>
+      <div class="card"><div class="muted">Portfolio health</div><div class="stat" id="health">Setup in progress</div><p class="muted" id="health-explain">Checks use your saved limits and dated prices.</p></div>
+    </div>
+    <section class="section" id="advisor">
+      <div class="section-head"><div><h2>One move to review</h2><p class="muted">A bounded risk check using your saved holdings and limits. “Hold” is a valid result.</p></div><span class="pill">You make every trade yourself</span></div>
+      <div class="card">
+        <h3>Local model (optional)</h3>
+        <p class="muted">GrowthDesk uses only installed Ollama models with at most 10 billion parameters. It sends no portfolio data until you turn on sharing and click the button.</p>
+        <div class="form-grid">
+          <label>Installed local model<select id="advisor-model"><option value="">Rules only — no model</option></select></label>
+          <div><label><span>Data sharing</span><span class="actions"><input id="advisor-share" type="checkbox" style="width:auto;min-width:auto"><span>When I request a Top Pick, share the bounded choices and their price, weight, limit, size and tax flag, plus my risk comfort, time horizon and aggregate decision preferences, with my selected local model.</span></span></label></div>
+        </div>
+        <p class="muted" id="model-status">Checking installed local models…</p>
+        <div class="actions"><button class="primary" id="get-top-pick" type="button">Check my holdings</button><span class="muted">Refreshes due prices first. No orders are placed.</span></div>
+        <div id="advisor-result" hidden>
+          <div class="note" id="advisor-ai-status"></div>
+          <h3 class="section" id="advisor-action"></h3>
+          <p id="advisor-explanation"></p>
+          <p class="muted" id="advisor-confidence"></p>
+          <details><summary>Why am I seeing this?</summary><div class="facts" id="advisor-facts"></div><p id="advisor-assumptions"></p><p id="advisor-tax"></p><p id="advisor-cost"></p><p id="advisor-wrong"></p></details>
+          <div class="section"><h3>What did you decide?</h3><p class="muted">These buttons record what you report. GrowthDesk cannot verify a trade in Fidelity.</p>
+            <div class="actions"><select id="decision-reason" aria-label="Optional reason" style="max-width:250px"><option value="">Reason (optional)</option><option value="taxes">Taxes</option><option value="risk">Risk feels too high</option><option value="cash">Not enough cash</option><option value="research">Need more research</option><option value="prefer_sector">I prefer this sector</option><option value="other">Other reason</option></select>
+              <button class="primary" id="decision-done" type="button">Done — I chose this</button><button class="secondary" id="decision-dismiss" type="button">Dismiss</button><button class="secondary" id="decision-remind" type="button">Remind me later</button></div>
+            <p class="muted" id="decision-status">No response recorded yet. Reminders require Monitoring to be on.</p>
+          </div>
+          <div id="runner-ups"></div>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="portfolio">
+      <div class="section-head"><div><h2>My portfolio</h2><p class="muted">Enter shares yourself or import a CSV. These are records, not a broker connection.</p></div><span class="pill" id="holdings-count">0 holdings</span></div>
+      <div class="card">
+        <h3>Cash and completeness</h3>
+        <p class="muted">Count cash and money market funds such as SPAXX here, not as stock tickers. A Top Pick needs your full account picture.</p>
+        <form id="portfolio-meta-form" class="form-grid">
+          <label>Cash / SPAXX balance, USD<input id="cash-balance" type="number" min="0" max="1000000000" step="0.01" value="0" required></label>
+          <label><span>Portfolio entries</span><span class="actions"><input id="portfolio-complete" type="checkbox" style="width:auto;min-width:auto"><span>I have entered my relevant holdings and cash.</span></span></label>
+          <div class="actions"><button class="secondary" type="submit">Save cash and confirmation</button><span class="muted" id="portfolio-meta-status">Not confirmed</span></div>
+        </form>
+      </div>
+      <div class="card">
+        <h3 id="holding-form-title">Add a holding</h3>
+        <form id="holding-form" class="form-grid">
+          <label>Ticker<input id="ticker" name="ticker" placeholder="AAPL or BRK.B" autocomplete="off" required maxlength="15"></label>
+          <label>Shares<input id="shares" name="shares" type="number" min="0.00000001" step="any" placeholder="1.2" required></label>
+          <label>Average cost per share <span class="muted">(optional)</span><input id="cost-basis" name="cost_basis" type="number" min="0.01" step="any" placeholder="What you paid per share"></label>
+          <div class="actions"><button class="primary" type="submit" id="save-holding">Add holding</button><button class="secondary" type="button" id="cancel-edit" hidden>Cancel edit</button></div>
+        </form>
+        <p class="muted">Purchase dates and tax lots are not collected yet. Cost basis is optional; without it, gains cannot be estimated.</p>
+      </div>
+      <div class="card section">
+        <h3>Saved holdings</h3>
+        <p class="muted" id="cost-summary">No cost basis recorded yet.</p>
+        <div class="table-wrap"><table><thead><tr><th>Ticker</th><th>Shares</th><th>Average cost</th><th>Recorded purchase cost</th><th>Actions</th></tr></thead><tbody id="holdings-body"></tbody></table></div>
+      </div>
+      <div class="card section">
+        <h3>Import a CSV</h3>
+        <p class="muted">Use columns <strong>ticker,shares,cost_basis</strong>. Average cost is optional. Imports add new tickers only and never replace saved holdings.</p>
+        <div class="actions"><input id="csv-file" type="file" accept=".csv,text/csv" aria-label="Choose holdings CSV" style="max-width:390px"><button id="import-csv" class="secondary" type="button">Import CSV</button></div>
+        <p class="muted">Maximum 500 rows. If any row is invalid or already saved, nothing is imported.</p>
+      </div>
+    </section>
+    <section class="section" id="preferences">
+      <div class="section-head"><div><h2>My goals &amp; limits</h2><p class="muted">A quick setup for future suggestions. You can change these anytime.</p></div><span class="pill" id="profile-status">Not set</span></div>
+      <div class="card">
+        <form id="profile-form" class="form-grid">
+          <label>Risk comfort<select name="risk_comfort" id="risk-comfort"><option value="low">Low — smaller swings</option><option value="medium" selected>Medium — balanced growth</option><option value="high">High — comfortable with larger swings</option></select></label>
+          <label>Time horizon, years<input name="horizon_years" id="horizon" type="number" min="1" max="50" value="10" required></label>
+          <label class="wide">Growth goal<input name="growth_goal" id="growth-goal" maxlength="80" value="Grow my money over time" required></label>
+          <label>Maximum in one holding, %<input name="max_position_pct" id="max-position" type="number" min="1" max="100" step="0.1" value="10" required></label>
+          <label>Maximum in one sector, %<input name="max_sector_pct" id="max-sector" type="number" min="1" max="100" step="0.1" value="25" required></label>
+          <div class="actions"><button type="submit" class="primary">Save my preferences</button></div>
+        </form>
+        <div class="note">GrowthDesk checks these limits only when it has enough prices and sector data. Every future suggestion will have uncertainty and risk of loss.</div>
+      </div>
+    </section>
+    <section class="section" id="market">
+      <div class="section-head"><div><h2>Market check</h2><p class="muted">Observed prices and risks for the shares you entered. This does not choose a trade.</p></div><span class="pill" id="provider-name">Data source</span></div>
+      <div class="card">
+        <div class="actions"><button class="primary" id="refresh-market" type="button">Refresh market data</button><span class="muted" id="market-updated">No prices checked yet</span></div>
+        <div class="note" id="data-warning">Prices may be delayed. Confirm any price with your broker before acting.</div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Ticker</th><th>Share price</th><th>Value</th><th>Weight</th><th>Day change</th><th>Gain / loss*</th><th>Yield / distributions</th><th>P/E</th><th>Analyst target</th><th>Sector</th><th>Data</th></tr></thead><tbody id="market-body"></tbody></table></div>
+        <p class="muted">*Gain/loss uses your entered average cost, when available. It excludes dividends, fees, and taxes. For ETFs, a yield marked “TTM” is past-year cash distributions divided by the current price, not a forecast. Analyst targets are opinions, not outcomes. Weight appears only when every holding has a price.</p>
+      </div>
+      <div class="split section">
+        <div class="card"><h3>What needs attention</h3><div id="signals-list" class="muted">Refresh prices to check your limits.</div></div>
+        <div class="card"><h3>Current holdings lookback</h3><div id="lookback" class="muted">A lookback needs at least 60 shared trading days of price history.</div><p class="muted">This is an illustration using today's shares, not your actual past returns.</p></div>
+      </div>
+      <div class="card section"><h3>What the data covers</h3><p class="muted" id="coverage">Prices, history, sector, dividend yield, and analyst target appear when the selected provider supplies them. Earnings dates, news, and macro context are unavailable from the initial free source; GrowthDesk does not interpret their absence as good news.</p></div>
+    </section>
+    <section class="section" id="monitor">
+      <div class="section-head"><div><h2>Monitoring</h2><p class="muted">Optional checks during US market hours while the local GrowthDesk service runs.</p></div><span class="pill" id="monitor-badge">Off</span></div>
+      <div class="card">
+        <p class="muted">GrowthDesk checks for new risk-limit and large-move signals every five minutes. Quiet hours, a daily notification limit, and a per-ticker cooldown reduce repeats. It never asks Ollama or places a trade in the background.</p>
+        <form id="monitor-form" class="form-grid">
+          <label><span>Background checks</span><span class="actions"><input id="monitor-enabled" type="checkbox" style="width:auto;min-width:auto"><span>Enable monitoring and notifications</span></span></label>
+          <label>Notification destination<select id="monitor-channel"><option value="local">This Mac (Notification Center)</option><option value="ntfy">ntfy push (optional)</option><option value="email">Email (optional)</option></select></label>
+          <label>My time zone<input id="monitor-timezone" value="America/Chicago" autocomplete="off" required></label>
+          <label>Maximum alerts per day<input id="monitor-max" type="number" min="1" max="5" value="2" required></label>
+          <label>Quiet hours start<input id="monitor-quiet-start" type="time" value="22:00" required></label>
+          <label>Quiet hours end<input id="monitor-quiet-end" type="time" value="08:00" required></label>
+          <label>Hours between alerts for the same ticker<input id="monitor-cooldown" type="number" min="1" max="168" value="24" required></label>
+          <div class="actions"><button class="primary" type="submit">Save monitoring</button><button class="secondary" id="monitor-check" type="button">Check now</button></div>
+        </form>
+        <div class="note" id="monitor-status">Monitoring is off. No background data requests are made.</div>
+        <p class="muted" id="monitor-last"></p>
+        <details><summary>How notifications work</summary><p>Local notifications use macOS Notification Center. For ntfy or email, add your own destination and secrets to the ignored <code>advisor/.env</code> file before enabling that channel. Alerts contain only a generic reminder, not your holdings or account value. Email is a fallback if local or ntfy delivery fails and SMTP is configured. Opening a notification on a phone cannot open this Mac-only localhost page.</p></details>
+      </div>
+    </section>
+    <section class="section" id="progress">
+      <div class="section-head"><div><h2>Progress</h2><p class="muted">Your choices, an honest SPY comparison, and a short weekly note.</p></div></div>
+      <div class="split">
+        <div class="card"><h3>What GrowthDesk has learned</h3><p class="muted">Only your Done and Dismiss choices influence future ordering. Your saved risk limits never change.</p><div id="learning-summary" class="section"></div><div class="actions"><button class="danger" id="reset-learning" type="button">Reset learned choices</button></div></div>
+        <div class="card"><h3>Recent decisions</h3><div id="decision-history" class="muted section">No decisions yet.</div></div>
+      </div>
+      <div class="card section"><div class="section-head"><div><h3>Today's holdings vs SPY</h3><p class="muted">Illustrative price-only comparison over the same dates, not your actual return.</p></div><button class="secondary" id="refresh-benchmark" type="button">Refresh comparison</button></div><div id="benchmark-summary" class="note">Refresh comparison data to see a benchmark.</div><div id="benchmark-windows" class="table-wrap"></div><details><summary>What do these numbers mean?</summary><p>“Price return” is the change in price over a period. “Difference” is your static basket's price return minus SPY's over the same dates, in percentage points. This uses today's shares and constant cash; it does not include past trades, deposits, dividends, fees, taxes or cash interest. It cannot prove whether GrowthDesk's guidance added value.</p></details></div>
+      <div class="card section"><div class="section-head"><div><h3>Weekly note</h3><p class="muted">A short recap from cached facts. Unknown news and dates stay labeled unavailable.</p></div><button class="secondary" id="generate-digest" type="button">Update weekly note</button></div><p id="digest-text" class="section">No weekly note yet.</p><p id="digest-date" class="muted"></p></div>
+    </section>
+    <p class="muted section">GrowthDesk is informational. Investing can lose money. No recommendation is shown without supporting data.</p>
+  </main>
+</div>
+<script>
+const csrf = document.querySelector('meta[name="csrf-token"]').content;
+let currentState = null;
+let editingId = null;
+const $ = id => document.getElementById(id);
+function notice(message, error=false) { const el=$('notice'); el.textContent=message; el.classList.toggle('error',error); }
+async function api(path, method='GET', body=null) {
+  const options={method,headers:{}};
+  if (method!=='GET') { options.headers['X-CSRF-Token']=csrf; options.headers['Content-Type']='application/json'; }
+  if (body!==null) options.body=JSON.stringify(body);
+  const response=await fetch(path,options);
+  const data=await response.json();
+  if (!response.ok) {
+    const detail=Array.isArray(data.detail) ? 'Please check the entered fields.' : (data.detail || 'Request failed');
+    throw new Error(detail);
+  }
+  return data;
+}
+function formatMoney(value) { return '$'+Number(value).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function resetHoldingForm() { editingId=null; $('holding-form').reset(); $('holding-form-title').textContent='Add a holding'; $('save-holding').textContent='Add holding'; $('cancel-edit').hidden=true; }
+function renderAdvisor(state) {
+  const settings=state.advisor_settings;
+  $('advisor-share').checked=settings.share_enabled;
+  const result=state.advisor;
+  $('advisor-result').hidden=!result;
+  if (!result) {
+    $('top-pick-title').textContent='No suggestion yet';
+    $('top-pick-intro').textContent=state.advisor_status==='outdated' ?
+      'Your holdings, limits, data or model setting changed. Check again for a current review.' :
+      state.advisor_status==='expired' ? 'The last review is over 24 hours old. Check again for current facts.' :
+      'Add holdings and limits, then request a check below.';
+    $('top-pick-source').textContent='';
+    return;
+  }
+  const pick=result.top_pick;
+  const title=pick.action==='hold'?'Hold and review':'Review a trim of '+pick.ticker;
+  $('top-pick-title').textContent=title;
+  $('top-pick-intro').textContent=pick.explanation;
+  $('top-pick-source').textContent='Source: '+result.source+' · '+new Date(result.created_at).toLocaleString();
+  $('advisor-ai-status').textContent=result.ai_status;
+  $('advisor-action').textContent=title+(pick.action==='trim'?' · about '+pick.size_shares+' shares':'');
+  $('advisor-explanation').textContent=pick.explanation;
+  $('advisor-confidence').textContent='Confidence in this risk check: '+pick.confidence+'. This is not a probability of profit.';
+  const facts=$('advisor-facts'); facts.replaceChildren();
+  for (const [key,value] of Object.entries(pick.evidence)) {
+    const box=document.createElement('div'); box.className='fact';
+    const label=document.createElement('span'); label.textContent=key.replaceAll('_',' ');
+    const val=document.createElement('strong'); val.textContent=Array.isArray(value)?(value.join(', ')||'None'):String(value);
+    box.append(label,val); facts.append(box);
+  }
+  $('advisor-assumptions').textContent='Assumption: '+pick.assumptions;
+  $('advisor-tax').textContent='Taxes: '+pick.tax_note;
+  $('advisor-cost').textContent='Costs: '+pick.cost_note;
+  $('advisor-wrong').textContent='What could make this wrong: '+pick.could_be_wrong;
+  const decision=state.current_decision;
+  $('decision-reason').value=decision?.reason||'';
+  $('decision-status').textContent=!decision ? 'No response recorded yet. Reminders require Monitoring to be on.' :
+    decision.response==='done' ? 'Marked Done by you on '+new Date(decision.recorded_at).toLocaleString()+'. GrowthDesk cannot verify a broker trade.' :
+    decision.response==='dismiss' ? 'Dismissed on '+new Date(decision.recorded_at).toLocaleString()+'. You can change this response.' :
+    'Reminder requested after 24 hours, at the next eligible market-hour check. It requires Monitoring to be on and alert limits to allow it. Recheck the Top Pick before acting.';
+  const runner=$('runner-ups'); runner.replaceChildren();
+  if (result.runner_ups.length) {
+    const heading=document.createElement('h3'); heading.className='section'; heading.textContent='Other choices considered'; runner.append(heading);
+    for (const item of result.runner_ups) {
+      const div=document.createElement('div'); div.className='choice';
+      const label=document.createElement('strong'); label.textContent=item.action==='hold'?'Hold':'Trim '+item.ticker+' · about '+item.size_shares+' shares';
+      const reason=document.createElement('p'); reason.className='muted'; reason.textContent=item.explanation;
+      div.append(label,reason); runner.append(div);
+    }
+  }
+}
+function renderProgress(state) {
+  const learned=state.learning, summary=$('learning-summary'); summary.replaceChildren();
+  const intro=document.createElement('p'); intro.textContent=learned.counted_decisions+
+    ' Done or Dismiss choices recorded. Declared risk comfort: '+(learned.declared_risk||'not set')+'.'; summary.append(intro);
+  for (const [kind,label] of [['position','Single holding'],['sector','Sector'],['hold','Hold']]) {
+    const item=document.createElement('p'), value=learned.by_type[kind];
+    item.textContent=label+': '+value.done+' Done, '+value.dismissed+' dismissed'+
+      (value.acceptance_pct===null?'':' · '+value.acceptance_pct+'% marked Done')+
+      '. Ordering factor: '+learned.score_factors[kind]+'×.';
+    summary.append(item);
+  }
+  for (const line of ['Observed response style: '+learned.observed_style+'.',
+    'Inferred sector preference: '+(learned.preferred_sectors.join(', ')||'not enough choices yet')+'.',
+    'Average suggested trim marked Done: '+(learned.typical_suggested_trim_value===null?'not enough choices yet':formatMoney(learned.typical_suggested_trim_value))+'.']) {
+    const item=document.createElement('p'); item.className='muted'; item.textContent=line; summary.append(item);
+  }
+  const caution=document.createElement('p'); caution.className='muted';
+  caution.textContent='These are your reported choices, not verified trades, returns, or a measured risk tolerance. They only nudge supported choices; your saved limits stay fixed.';
+  summary.append(caution);
+  const history=$('decision-history'); history.replaceChildren();
+  if (!state.decisions.length) history.textContent='No decisions yet.';
+  for (const row of state.decisions.slice(0,10)) {
+    const item=document.createElement('p'); item.className='choice';
+    const subject=row.choice_action==='hold'?'Hold review':'Trim review for '+(row.ticker||'a holding');
+    item.textContent=new Date(row.recorded_at).toLocaleString()+' · '+subject+' · '+
+      ({done:'Marked Done',dismiss:'Dismissed',remind:'Reminder requested'}[row.response]||row.response)+
+      (row.reason?' · '+row.reason.replaceAll('_',' '):'');
+    history.append(item);
+  }
+  const benchmark=state.benchmark, windows=benchmark.windows||{};
+  const featured=windows['1m']||windows['1w']||windows['3m']||windows['1y'];
+  $('benchmark-summary').textContent=!benchmark.available ? benchmark.reason :
+    (featured.underperformed_spy?'Today’s static basket trails SPY over the selected shared period. ':'Today’s static basket leads or matches SPY over the selected shared period. ')+
+    'This is illustrative price history, not actual performance or proof that GrowthDesk advice worked.';
+  const container=$('benchmark-windows'); container.replaceChildren();
+  if (benchmark.available) {
+    const table=document.createElement('table');
+    const head=document.createElement('thead'), row=document.createElement('tr');
+    for (const title of ['Period','Your static basket','SPY','Difference']) {
+      const cell=document.createElement('th'); cell.textContent=title; row.append(cell);
+    }
+    head.append(row); table.append(head);
+    const body=document.createElement('tbody');
+    for (const label of ['1w','1m','3m','1y']) {
+      if (!windows[label]) continue;
+      const value=windows[label], tr=document.createElement('tr');
+      for (const text of [label+' · '+value.from+' to '+value.through,
+        value.portfolio_price_return_pct+'%',value.spy_price_return_pct+'%',
+        value.difference_points+' points'+(value.underperformed_spy?' · trails SPY':'')]) {
+        const td=document.createElement('td'); td.textContent=text; tr.append(td);
+      }
+      body.append(tr);
+    }
+    table.append(body); container.append(table);
+  }
+  const digest=state.weekly_digest;
+  $('digest-text').textContent=digest?digest.payload.text:'No weekly note yet. Update it after checking prices.';
+  $('digest-date').textContent=digest?'Created '+new Date(digest.created_at).toLocaleString()+
+    ' · Underlying market data last fetched '+(digest.payload.data_as_of?new Date(digest.payload.data_as_of).toLocaleString():'never')+'.':'';
+}
+function render(state) {
+  currentState=state;
+  renderAdvisor(state);
+  renderProgress(state);
+  const m=state.monitor_settings, ms=state.monitor_status;
+  $('monitor-enabled').checked=m.enabled;
+  $('monitor-channel').value=m.channel;
+  $('monitor-timezone').value=m.saved?m.timezone:(Intl.DateTimeFormat().resolvedOptions().timeZone||m.timezone);
+  $('monitor-quiet-start').value=m.quiet_start;
+  $('monitor-quiet-end').value=m.quiet_end;
+  $('monitor-max').value=m.max_per_day;
+  $('monitor-cooldown').value=m.cooldown_hours;
+  $('monitor-badge').textContent=m.enabled?'On':'Off';
+  $('monitor-status').textContent=!m.enabled?'Monitoring is off. No background market requests are made.' :
+    (!state.monitor_process_running?'Monitoring is enabled, but the background service is not running.' :
+    (ms.outcome||'Monitoring is on. Waiting for the next market-hour check.')+
+      (ms.last_error?' · '+ms.last_error:''));
+  $('monitor-last').textContent=ms.last_check?'Last checked '+new Date(ms.last_check).toLocaleString()+
+    (ms.last_notification?' · Last notification '+new Date(ms.last_notification).toLocaleString():'') :
+    'No background check has run yet.';
+  $('cash-balance').value=state.portfolio_meta.cash_balance;
+  $('portfolio-complete').checked=state.portfolio_meta.complete;
+  $('portfolio-meta-status').textContent=state.portfolio_meta.complete?'Portfolio confirmed':'Not confirmed';
+  const rows=state.holdings;
+  $('holdings-count').textContent=rows.length+' holding'+(rows.length===1?'':'s');
+  $('profile-status').textContent=state.profile ? 'Saved' : 'Not set';
+  if (state.profile) {
+    const p=state.profile;
+    $('risk-comfort').value=p.risk_comfort; $('horizon').value=p.horizon_years; $('growth-goal').value=p.growth_goal;
+    $('max-position').value=p.max_position_pct; $('max-sector').value=p.max_sector_pct;
+  }
+  const s=state.summary;
+  $('cost-summary').textContent=rows.length ? 'Recorded purchase cost: '+formatMoney(s.known_cost_basis_total)+(s.cost_basis_complete?'':' (partial; some average costs are missing)')+'. This is not current market value.' : 'No holdings recorded yet.';
+  const a=state.analysis;
+  $('provider-name').textContent='Source: '+state.market_provider;
+  $('portfolio-value').textContent=a.portfolio_value===null ? 'Not available yet' : formatMoney(a.portfolio_value);
+  $('value-explain').textContent=a.complete ? 'Value of your entered shares plus saved cash at the last fetched prices.'+(a.delayed_tickers.length?' Some prices may be delayed.':'') :
+    (a.priced_subtotal===null ? 'Refresh prices to calculate your recorded shares’ value.' :
+    'Partial priced subtotal: '+formatMoney(a.priced_subtotal)+'. '+a.unavailable_tickers.length+' holding(s) have no price; no full value is shown.');
+  const warningSignals=a.signals.filter(signal=>signal.severity==='warning');
+  $('health').textContent=!state.profile || !rows.length ? 'Setup in progress' :
+    (!a.complete || !a.sector_complete ? 'Checks incomplete' : warningSignals.length ? 'Review limits' :
+      a.delayed_tickers.length ? 'Prices delayed' : 'Within set limits');
+  $('health-explain').textContent=!a.complete ? 'Some prices are missing; portfolio weights cannot be checked yet.' :
+    (!a.sector_complete ? 'Sector checks need a sector for every holding.' :
+    warningSignals.length ? warningSignals.length+' saved limit(s) were exceeded. Check data freshness before acting.' :
+    a.delayed_tickers.length ? 'Limit checks use last fetched prices; refresh or verify them.' :
+    'No saved position or sector limit was exceeded in available data.');
+  $('market-updated').textContent=a.last_refresh ? 'Last fetched '+new Date(a.last_refresh).toLocaleString()+(a.daily_review_due?' · Daily check due':'') : 'No prices checked yet';
+  $('data-warning').textContent=a.unavailable_tickers.length ?
+    'Missing prices for '+a.unavailable_tickers.join(', ')+'. Full portfolio value and weights are unavailable. Confirm prices with your broker.' :
+    (a.delayed_tickers.length ? 'Data may be delayed for '+a.delayed_tickers.join(', ')+'. Check the as-of time and confirm prices with your broker.' :
+    'Prices can change quickly. Confirm prices with your broker before acting.');
+  const marketBody=$('market-body'); marketBody.replaceChildren();
+  if (!a.positions.length) { const tr=document.createElement('tr'),td=document.createElement('td'); td.colSpan=11; td.className='empty'; td.textContent='Add a holding, then refresh market data.'; tr.append(td); marketBody.append(tr); }
+  for (const position of a.positions) {
+    const tr=document.createElement('tr');
+    const values=[position.ticker,position.price===null?'—':formatMoney(position.price),
+      position.value===null?'—':formatMoney(position.value),
+      position.weight_pct===null?'—':position.weight_pct+'%',
+      position.day_change_pct===null?'—':position.day_change_pct+'%',
+      position.gain_dollars===null?'—':formatMoney(position.gain_dollars)+' ('+position.gain_pct+'%)',
+      position.dividend_yield_pct ? position.dividend_yield_pct+'% quoted' :
+        (position.distribution_yield_ttm_pct ? position.distribution_yield_ttm_pct+'% TTM' : 'Unavailable'),
+      position.pe_ratio||'Unavailable',
+      position.analyst_target ? formatMoney(position.analyst_target) : 'Unavailable',
+      position.sector||'Unavailable',
+      position.data_status+(position.as_of?' · '+new Date(position.as_of).toLocaleString():'')+
+        (position.last_error?' · '+position.last_error:'')];
+    for (const value of values) { const td=document.createElement('td'); td.textContent=value; tr.append(td); }
+    marketBody.append(tr);
+  }
+  const signals=$('signals-list'); signals.replaceChildren();
+  if (!a.signals.length) signals.textContent=a.complete ? 'No checks triggered in the available data. This is not a recommendation to hold.' : 'Refresh missing prices to check your limits.';
+  for (const signal of a.signals) {
+    const item=document.createElement('div'); item.className='signal';
+    const title=document.createElement('strong'); title.textContent=signal.title;
+    if (signal.severity==='warning') title.className='badge-warn';
+    const detail=document.createElement('p'); detail.textContent=signal.explanation;
+    const evidence=document.createElement('p'); evidence.className='muted';
+    evidence.textContent=Object.entries(signal.evidence).map(([key,value])=>key.replaceAll('_',' ')+': '+value).join(' · ');
+    item.append(title,detail,evidence); signals.append(item);
+  }
+  const lookback=$('lookback'); lookback.replaceChildren();
+  if (a.lookback) {
+    const m=a.lookback;
+    for (const line of ['Price return: '+m.price_return_pct+'%', 'Annualized volatility: '+m.annualized_volatility_pct+'%',
+      'Largest drop from a prior peak: '+m.max_drawdown_pct+'%', 'Period: '+m.from+' to '+m.through,
+      m.label]) { const p=document.createElement('p'); p.textContent=line; lookback.append(p); }
+  } else lookback.textContent='Needs complete prices and at least 60 shared trading days of history.';
+  $('coverage').textContent=state.market_provider==='nasdaq' ?
+    'Nasdaq supplies prices, daily history, sector, and some stock valuation fields. For ETFs, GrowthDesk also tries Yahoo dividend events to estimate past-year distributions. Analyst targets are opinions, not outcomes. Earnings dates, news, and macro context are not supplied by this source.' :
+    'Yahoo supplies prices, daily history, and past-year distribution events where available. Sector, quoted dividend yield, analyst targets, earnings dates, news, and macro context are unavailable from this adapter.';
+  const body=$('holdings-body'); body.replaceChildren();
+  if (!rows.length) { const tr=document.createElement('tr'),td=document.createElement('td'); td.colSpan=5; td.className='empty'; td.textContent='No holdings yet. Add your first ticker above.'; tr.append(td); body.append(tr); }
+  for (const row of rows) {
+    const tr=document.createElement('tr');
+    for (const value of [row.ticker,row.shares,row.cost_basis===null?'Not entered':formatMoney(row.cost_basis),row.cost_basis===null?'—':formatMoney(Number(row.shares)*Number(row.cost_basis))]) {
+      const td=document.createElement('td'); td.textContent=value; tr.append(td);
+    }
+    const actions=document.createElement('td');
+    const edit=document.createElement('button'); edit.type='button'; edit.className='secondary small-btn'; edit.textContent='Edit'; edit.addEventListener('click',()=>{
+      editingId=row.id; $('ticker').value=row.ticker; $('shares').value=row.shares; $('cost-basis').value=row.cost_basis??'';
+      $('holding-form-title').textContent='Edit '+row.ticker; $('save-holding').textContent='Save holding'; $('cancel-edit').hidden=false;
+      $('holding-form').scrollIntoView({behavior:'smooth',block:'center'});
+    });
+    const remove=document.createElement('button'); remove.type='button'; remove.className='danger small-btn'; remove.textContent='Remove'; remove.addEventListener('click',async()=>{
+      if (!confirm('Remove '+row.ticker+' from GrowthDesk? This does not place a trade.')) return;
+      try { await api('/api/holdings/'+row.id,'DELETE'); resetHoldingForm(); await refresh(); notice(row.ticker+' removed.'); }
+      catch(error) { notice(error.message,true); }
+    });
+    actions.append(edit,remove); tr.append(actions); body.append(tr);
+  }
+}
+async function refresh() { render(await api('/api/state')); }
+async function loadModels() {
+  const select=$('advisor-model');
+  const saved=currentState?.advisor_settings?.model||'';
+  try {
+    const result=await api('/api/advisor/models');
+    select.replaceChildren(new Option('Rules only — no model',''));
+    for (const model of result.models) select.add(new Option(model.name+' · '+model.parameters_b+'B',model.name));
+    if (saved && !result.models.some(model=>model.name===saved)) select.add(new Option(saved+' (unavailable or over 10B)',saved));
+    select.value=saved;
+    $('model-status').textContent=result.error|| (result.models.length+' eligible local model(s) found.');
+  } catch(error) { $('model-status').textContent='Could not check local models: '+error.message; }
+}
+$('advisor-model').addEventListener('change',async()=>{
+  try { await api('/api/advisor/settings','PUT',{model:$('advisor-model').value||null,share_enabled:$('advisor-share').checked});
+    await refresh(); notice('Local model choice saved.'); }
+  catch(error) { notice(error.message,true); }
+});
+$('advisor-share').addEventListener('change',async()=>{
+  try { await api('/api/advisor/settings','PUT',{model:$('advisor-model').value||null,share_enabled:$('advisor-share').checked});
+    await refresh(); notice($('advisor-share').checked?'Local model sharing enabled for future Top Pick clicks.':'Local model sharing turned off. Saved AI result cleared.'); }
+  catch(error) { notice(error.message,true); await refresh(); }
+});
+$('get-top-pick').addEventListener('click',async()=>{
+  const button=$('get-top-pick'); button.disabled=true; button.textContent='Checking…';
+  try {
+    await api('/api/market/refresh','POST');
+    const result=await api('/api/advisor/generate','POST');
+    await refresh(); notice('One data-backed choice is ready to review.');
+    $('advisor-result').scrollIntoView({behavior:'smooth',block:'nearest'});
+  } catch(error) { await refresh(); notice(error.message,true); }
+  finally { button.disabled=false; button.textContent='Check my holdings'; }
+});
+async function recordDecision(response, button) {
+  if (!currentState?.advisor_run_id) return notice('Check your holdings again for a current Top Pick.',true);
+  button.disabled=true;
+  try {
+    const result=await api('/api/advisor/decision','POST',{
+      run_id:currentState.advisor_run_id,response,reason:$('decision-reason').value||null});
+    await refresh(); notice(result.message);
+  } catch(error) { await refresh(); notice(error.message,true); }
+  finally { button.disabled=false; }
+}
+for (const [id,response] of [['decision-done','done'],['decision-dismiss','dismiss'],['decision-remind','remind']]) {
+  $(id).addEventListener('click',()=>recordDecision(response,$(id)));
+}
+$('reset-learning').addEventListener('click',async()=>{
+  if (!confirm('Clear your reported decisions and learned preferences? This cannot be undone.')) return;
+  try { await api('/api/learning/reset','POST',{confirm:true}); await refresh(); notice('Reported decisions and learned preferences cleared.'); }
+  catch(error) { notice(error.message,true); }
+});
+$('refresh-benchmark').addEventListener('click',async()=>{
+  const button=$('refresh-benchmark'); button.disabled=true; button.textContent='Checking…';
+  try {
+    const holdings=await api('/api/market/refresh','POST');
+    await api('/api/benchmark/refresh','POST');
+    await refresh();
+    notice(holdings.remaining?'Comparison refreshed, but some holdings are waiting for another refresh.':'Comparison data refreshed.');
+  } catch(error) { await refresh(); notice('Comparison is unavailable: '+error.message,true); }
+  finally { button.disabled=false; button.textContent='Refresh comparison'; }
+});
+$('generate-digest').addEventListener('click',async()=>{
+  const button=$('generate-digest'); button.disabled=true; button.textContent='Updating…';
+  try {
+    await api('/api/digest/generate','POST'); await refresh(); notice('Weekly note updated from cached facts.');
+  } catch(error) { notice('Weekly note could not be updated: '+error.message,true); }
+  finally { button.disabled=false; button.textContent='Update weekly note'; }
+});
+$('holding-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const data={ticker:$('ticker').value,shares:$('shares').value,cost_basis:$('cost-basis').value||null};
+  try {
+    const prior=editingId;
+    await api(prior===null?'/api/holdings':'/api/holdings/'+prior,prior===null?'POST':'PUT',data);
+    resetHoldingForm(); await refresh(); notice(prior===null?'Holding added.':'Holding updated.');
+  } catch(error) { notice(error.message,true); }
+});
+$('cancel-edit').addEventListener('click',resetHoldingForm);
+$('portfolio-meta-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  try { await api('/api/portfolio/meta','PUT',{cash_balance:$('cash-balance').value,complete:$('portfolio-complete').checked});
+    await refresh(); notice('Cash and portfolio confirmation saved.'); }
+  catch(error) { notice(error.message,true); }
+});
+$('monitor-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const value={enabled:$('monitor-enabled').checked,channel:$('monitor-channel').value,
+    timezone:$('monitor-timezone').value,quiet_start:$('monitor-quiet-start').value,
+    quiet_end:$('monitor-quiet-end').value,max_per_day:Number($('monitor-max').value),
+    cooldown_hours:Number($('monitor-cooldown').value)};
+  try { await api('/api/monitor/settings','PUT',value); await refresh();
+    notice(value.enabled?'Monitoring saved and enabled.':'Monitoring saved and turned off.'); }
+  catch(error) { notice('Could not save monitoring: '+error.message,true); }
+});
+$('monitor-check').addEventListener('click',async()=>{
+  const button=$('monitor-check'); button.disabled=true; button.textContent='Checking…';
+  try { const result=await api('/api/monitor/check','POST'); await refresh(); notice(result.outcome); }
+  catch(error) { notice('Monitor check failed: '+error.message,true); }
+  finally { button.disabled=false; button.textContent='Check now'; }
+});
+$('profile-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const data={risk_comfort:$('risk-comfort').value,horizon_years:Number($('horizon').value),growth_goal:$('growth-goal').value,max_position_pct:$('max-position').value,max_sector_pct:$('max-sector').value};
+  try { await api('/api/profile','POST',data); await refresh(); notice('Preferences saved on this computer.'); }
+  catch(error) { notice(error.message,true); }
+});
+$('import-csv').addEventListener('click',async()=>{
+  const file=$('csv-file').files[0];
+  if (!file) return notice('Choose a CSV file first.',true);
+  if (file.size>262144) return notice('CSV is too large. Use at most 500 rows and 256 KB.',true);
+  try { const result=await api('/api/holdings/import','POST',{csv_text:await file.text()}); $('csv-file').value=''; await refresh(); notice(result.imported+' holdings imported.'); }
+  catch(error) { notice(error.message,true); }
+});
+$('refresh-market').addEventListener('click',async()=>{
+  const button=$('refresh-market'); button.disabled=true; button.textContent='Checking prices…';
+  try {
+    const result=await api('/api/market/refresh','POST');
+    await refresh();
+    notice('Checked '+result.refreshed+' ticker(s). '+result.failed+' unavailable.'+
+      (result.remaining?' '+result.remaining+' waiting for another refresh.':''),result.failed>0);
+  } catch(error) { notice('Market check could not finish: '+error.message,true); }
+  finally { button.disabled=false; button.textContent='Refresh market data'; }
+});
+refresh().then(loadModels).catch(error=>notice('Could not load saved data: '+error.message,true));
+</script>
+</body>
+</html>

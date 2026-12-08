@@ -1,0 +1,5 @@
+{
+  "port": 8766,
+  "market_provider": "nasdaq",
+  "ollama_port": 11434
+}

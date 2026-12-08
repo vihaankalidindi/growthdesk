@@ -1,5 +1,13 @@
 # GrowthDesk
 
+## GrowthDesk Advisor 1.0.0 Alpha
+
+The new **GrowthDesk Advisor** is a separate, guide-only local app. It records holdings you enter, checks public market data against your limits, shows one bounded Top Pick, and tracks your reported decisions. It does not connect to Fidelity, place trades, or require a paper account. [Read its setup and limitations](advisor/README.md).
+
+For an Apple Silicon Mac, download the **GrowthDesk Advisor** PKG from the [1.0.0 alpha release](https://github.com/vihaankalidindi/growthdesk/releases/tag/v1.0.0-alpha.1). The installer bundles its Python runtime. The source version also includes **Start GrowthDesk Advisor.command** for a double-click launch with Python 3.11–3.14. The original trading prototype described below remains in this repository and is a different app.
+
+## Original trading prototype
+
 GrowthDesk is a local, paper-first trading research project for one Mac user. It contains a Python research and risk service, a historical paper simulator, an Alpaca order adapter, a Fidelity read-only handoff, an IBKR paper adapter, and a native SwiftUI app. It does **not** promise profit. Every trade can lose money, and a stop order cannot guarantee its fill price.
 
 The trading decision rule currently used for Alpaca ETF signals is fixed dual momentum on SPY and QQQ, followed by an independent risk engine. Optional Ollama models explain selected results locally; they do not select trades or control orders. The project was vibe coded with GPT 6.2 Sol Max; AI-assisted code generation does not validate trading performance.

@@ -3,6 +3,13 @@ name: Build GrowthDesk for Mac
 on:
   push:
     branches: [main]
+    paths:
+      - 'backend/**'
+      - 'Sources/**'
+      - 'Scripts/**'
+      - 'Assets/**'
+      - 'Package.swift'
+      - 'VERSION'
   pull_request:
   workflow_dispatch:
 
