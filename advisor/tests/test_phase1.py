@@ -2,9 +2,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import httpx
 from growthdesk_advisor.app import create_app
+from growthdesk_advisor import run
 
 
 class Phase1Tests(unittest.IsolatedAsyncioTestCase):
@@ -87,6 +89,18 @@ class Phase1Tests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["imported"], 1)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_opening_an_existing_local_service_does_not_start_a_second_one(self):
+        with patch("sys.argv", ["advisor", "--open"]), \
+             patch.object(run, "_advisor_running", return_value=True) as running, \
+             patch.object(run, "_open_dashboard") as open_dashboard, \
+             patch.object(run, "create_app") as create:
+            run.main()
+        running.assert_called_once_with("http://127.0.0.1:8766")
+        open_dashboard.assert_called_once_with("http://127.0.0.1:8766")
+        create.assert_not_called()
 
 
 if __name__ == "__main__":

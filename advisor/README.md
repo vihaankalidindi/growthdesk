@@ -4,7 +4,7 @@ This is the new **guide-only** GrowthDesk direction. It uses the existing tree i
 
 ## Open on a Mac
 
-For the Apple Silicon release, download **GrowthDesk-Advisor-Apple-Silicon-1.0.0-alpha.1.pkg** from the GitHub Releases page and install it. Open **GrowthDesk Advisor** from Applications; it starts the local service and opens your browser. The installer bundles Python and the app's packages. It is ad-hoc signed but not Apple notarized, so macOS may require Control-click → **Open**. Quitting the GrowthDesk Advisor app stops its local service. Your portfolio database stays in your Mac's Application Support folder.
+For the Apple Silicon release, download **GrowthDesk-Advisor-Apple-Silicon-1.0.0-alpha.1.pkg** from the GitHub Releases page and install it. Open **GrowthDesk Advisor** from Applications; a small native launcher window starts the local service and opens your browser. Click **Open dashboard** or click the app icon again to bring the dashboard forward. The installer bundles Python and the app's packages. It is ad-hoc signed but not Apple notarized, so macOS may require Control-click → **Open**. Quitting the GrowthDesk Advisor app stops the local service it started. Your portfolio database stays in your Mac's Application Support folder. When replacing an older version that had no launcher window, restart your Mac once to close the old service before opening the updated app.
 
 The source download is also usable without the installer:
 

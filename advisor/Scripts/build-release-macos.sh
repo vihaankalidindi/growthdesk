@@ -61,10 +61,18 @@ with path.open('wb') as target:
     plistlib.dump(info, target)
 PY
 
+# Finder activates an already-running app instead of launching its executable
+# again. A native window handles that activation and opens the browser every time.
+mv "$app_dir/Contents/MacOS/GrowthDesk Advisor" \
+   "$app_dir/Contents/MacOS/GrowthDesk Advisor Service"
+swiftc -O -target arm64-apple-macos12.0 -framework AppKit \
+    -o "$app_dir/Contents/MacOS/GrowthDesk Advisor" \
+    advisor/Scripts/AdvisorLauncher.swift
+
 codesign --force --deep --sign - "$app_dir"
 codesign --verify --deep --strict "$app_dir"
 python3 advisor/Scripts/smoke-packaged-advisor.py \
-    "$app_dir/Contents/MacOS/GrowthDesk Advisor"
+    "$app_dir/Contents/MacOS/GrowthDesk Advisor Service"
 
 zip_path="$dist_dir/GrowthDesk-Advisor-Apple-Silicon-$version.zip"
 pkg_path="$dist_dir/GrowthDesk-Advisor-Apple-Silicon-$version.pkg"

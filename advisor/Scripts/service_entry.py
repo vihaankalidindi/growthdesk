@@ -8,6 +8,7 @@ from growthdesk_advisor.run import main
 
 
 if __name__ == "__main__":
-    if os.environ.get("GROWTHDESK_ADVISOR_NO_OPEN") != "1":
-        sys.argv.append("--open")
+    # Finder can add launch arguments that the service does not understand.
+    sys.argv = [sys.argv[0]] + ([] if os.environ.get("GROWTHDESK_ADVISOR_NO_OPEN") == "1"
+                               else ["--open"])
     main()

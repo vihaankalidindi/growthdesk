@@ -7,11 +7,35 @@ import json
 import argparse
 import time
 import webbrowser
+import subprocess
+import sys
+from urllib.request import urlopen
 
 from dotenv import load_dotenv
 import uvicorn
 
 from .app import create_app
+
+
+def _advisor_running(url: str) -> bool:
+    """A second Finder launch should open the already-running local dashboard."""
+    try:
+        with urlopen(f"{url}/api/state", timeout=1) as response:
+            state = json.load(response)
+        return state.get("app_name") == "GrowthDesk" and state.get("phase") == 5
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _open_dashboard(url: str) -> None:
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(["/usr/bin/open", url], check=True, timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    webbrowser.open(url)
 
 
 def main() -> None:
@@ -25,6 +49,10 @@ def main() -> None:
     port = config.get("port", 8766)
     if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
         raise SystemExit("config.json must contain a port between 1024 and 65535")
+    url = f"http://127.0.0.1:{port}"
+    if args.open and _advisor_running(url):
+        _open_dashboard(url)
+        return
     try:
         app = create_app(market_provider=config.get("market_provider", "nasdaq"),
                          ollama_port=config.get("ollama_port", 11434),
@@ -37,7 +65,7 @@ def main() -> None:
         def open_when_ready() -> None:
             for _ in range(300):
                 if server.started:
-                    webbrowser.open(f"http://127.0.0.1:{port}")
+                    _open_dashboard(url)
                     return
                 if server.should_exit:
                     return
