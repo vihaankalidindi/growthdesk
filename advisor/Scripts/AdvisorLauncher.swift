@@ -4,6 +4,8 @@ import Foundation
 // A small native window keeps the app visible and handles Finder reopening it.
 // The portfolio service remains local and runs only while this app is open.
 final class AdvisorLauncher: NSObject, NSApplicationDelegate {
+    private enum ServiceStatus: Equatable { case current, older, unavailable }
+    private let buildId = "advisor-1.0.0-alpha.1-market3"
     private let dashboard = URL(string: "http://127.0.0.1:8766")!
     private var window: NSWindow!
     private var status: NSTextField!
@@ -75,24 +77,30 @@ final class AdvisorLauncher: NSObject, NSApplicationDelegate {
         startOrOpen()
     }
 
-    private func checkService(_ done: @escaping (Bool) -> Void) {
+    private func checkService(_ done: @escaping (ServiceStatus) -> Void) {
         var request = URLRequest(url: dashboard.appendingPathComponent("api/state"))
         request.timeoutInterval = 1
         URLSession.shared.dataTask(with: request) { data, _, _ in
             let value = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ready = value?["app_name"] as? String == "GrowthDesk" &&
-                        value?["phase"] as? Int == 5
-            DispatchQueue.main.async { done(ready) }
+            let isAdvisor = value?["app_name"] as? String == "GrowthDesk" &&
+                            value?["phase"] as? Int == 5
+            let result: ServiceStatus
+            if !isAdvisor { result = .unavailable }
+            else if value?["build_id"] as? String == self.buildId { result = .current }
+            else { result = .older }
+            DispatchQueue.main.async { done(result) }
         }.resume()
     }
 
     private func startOrOpen() {
         status.stringValue = "Checking your local dashboard…"
-        checkService { [weak self] ready in
+        checkService { [weak self] result in
             guard let self = self else { return }
-            if ready {
+            if result == .current {
                 self.timer?.invalidate()
                 self.openDashboard()
+            } else if result == .older {
+                self.showOlderService()
             } else if self.service?.isRunning == true {
                 self.beginPolling()
             } else {
@@ -138,11 +146,20 @@ final class AdvisorLauncher: NSObject, NSApplicationDelegate {
             status.stringValue = "Could not start. Another app may be using port 8766. Quit other GrowthDesk copies, then try again."
             return
         }
-        checkService { [weak self] ready in
-            guard let self = self, ready, self.timer?.isValid == true else { return }
-            self.timer?.invalidate()
-            self.openDashboard()
+        checkService { [weak self] result in
+            guard let self = self, self.timer?.isValid == true else { return }
+            if result == .current {
+                self.timer?.invalidate()
+                self.openDashboard()
+            } else if result == .older {
+                self.showOlderService()
+            }
         }
+    }
+
+    private func showOlderService() {
+        timer?.invalidate()
+        status.stringValue = "An older GrowthDesk service is still running. Quit it in Activity Monitor, then click Open dashboard here again."
     }
 
     private func openDashboard() {

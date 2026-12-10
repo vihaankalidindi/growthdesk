@@ -201,6 +201,8 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         state = (await self.client.get("/api/state")).json()["analysis"]
         self.assertIsNone(state["portfolio_value"])
         self.assertIn("Nasdaq and Yahoo were unavailable", state["positions"][0]["last_error"])
+        self.assertIsNotNone(state["last_attempt"])
+        self.assertIsNone(state["last_refresh"])
 
 
 if __name__ == "__main__":

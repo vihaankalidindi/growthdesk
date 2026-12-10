@@ -4,4 +4,6 @@ GrowthDesk Advisor 1.0.0 Alpha is a personal, guide-only local app. It never con
 
 **Launcher update:** GrowthDesk Advisor now has a small Mac window with an **Open dashboard** button. Clicking the app again brings the browser dashboard forward. After installing over an older build, restart the Mac once if the old invisible service is still running.
 
+**Market check repair:** The page now detects an older service still running after installation instead of crashing on its response. It shows refresh results beside the button, records the time of failed checks, and retries once when a browser tab has an expired local request token. The Mac launcher identifies an older service and explains how to close it.
+
 **Apple Silicon Mac:** Download the PKG installer, then open GrowthDesk Advisor from Applications. Python and Xcode are not needed to run the installed app. The installer is ad-hoc signed and not Apple notarized; Control-click and choose **Open** if macOS asks. The ZIP contains the same Mac app. The source ZIP is available for users who prefer to run it with Python 3.11–3.14.

@@ -278,7 +278,8 @@ def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = 
                              "Review limits" if any(signal["severity"] == "warning" for signal in result["signals"]) else
                              "Sector check incomplete" if not result["sector_complete"] else
                              "Prices delayed" if result["delayed_tickers"] else "Within saved limits")
-        return {"app_name": "GrowthDesk", "phase": 5, "profile": profile,
+        return {"app_name": "GrowthDesk", "phase": 5,
+                "build_id": "advisor-1.0.0-alpha.1-market3", "profile": profile,
                 "holdings": holdings, "portfolio_meta": portfolio_meta,
                 "summary": summary, "analysis": result,
                 "advisor_settings": settings, "advisor": advisor, "advisor_status": advisor_status,

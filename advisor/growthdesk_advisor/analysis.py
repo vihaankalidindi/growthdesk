@@ -53,6 +53,7 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
     signals = []
     newest_refresh = None
     oldest_refresh = None
+    last_attempt = None
     unavailable = []
     delayed = []
     for holding in holdings:
@@ -60,6 +61,10 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
         cached = market.get(ticker) or {}
         payload = cached.get("payload")
         fetched_at = cached.get("fetched_at")
+        for attempted_at in (fetched_at, cached.get("error_at")):
+            if attempted_at:
+                attempted = datetime.fromisoformat(attempted_at)
+                last_attempt = max(last_attempt, attempted) if last_attempt else attempted
         if fetched_at:
             fetched = datetime.fromisoformat(fetched_at)
             newest_refresh = max(newest_refresh, fetched) if newest_refresh else fetched
@@ -179,6 +184,7 @@ def analyze(holdings: list[dict], market: dict[str, dict], profile: dict | None,
             "priced_subtotal": str(partial_value) if priced else None,
             "complete": complete, "unavailable_tickers": unavailable,
             "delayed_tickers": delayed, "last_refresh": newest_refresh.isoformat() if newest_refresh else None,
+            "last_attempt": last_attempt.isoformat() if last_attempt else None,
             "daily_review_due": due, "sector_complete": sector_complete,
             "sector_scope_note": "Sector checks cover directly held stocks only; ETF constituent exposure is not measured.",
             "sector_weights_pct": sectors, "positions": rows, "lookback": lookback,

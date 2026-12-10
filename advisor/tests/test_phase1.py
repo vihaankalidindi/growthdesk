@@ -29,6 +29,7 @@ class Phase1Tests(unittest.IsolatedAsyncioTestCase):
 
     async def test_first_run_has_no_fabricated_value_or_recommendation(self):
         state = (await self.client.get("/api/state")).json()
+        self.assertEqual(state["build_id"], "advisor-1.0.0-alpha.1-market3")
         self.assertIsNone(state["summary"]["portfolio_value"])
         self.assertIsNone(state["summary"]["top_pick"])
         self.assertIsNone(state["profile"])
