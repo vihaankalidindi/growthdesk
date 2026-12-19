@@ -398,7 +398,7 @@ class IBKRPaperAdapter(BrokerAdapter):
         result = self._request("GET", "/trsrv/stocks?" + urlencode({"symbols": symbol}))
         try:
             contracts = {int(contract["conid"]): contract["exchange"]
-                         for instrument in result[symbol] if instrument["symbol"] == symbol
+                         for instrument in result[symbol] if instrument.get("assetClass") == "STK"
                          for contract in instrument["contracts"] if contract.get("isUS") is True}
         except (KeyError, ValueError, TypeError):
             contracts = {}

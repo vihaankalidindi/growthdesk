@@ -78,7 +78,8 @@ private struct AdvisorWebView: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let onChecked = owner.onChecked else { return }
             // CI uses the normal Market check button with a new, empty portfolio.
-            webView.callAsyncJavaScript("""
+            Task { @MainActor in
+                let checked = try? await webView.callAsyncJavaScript("""
                 const button = document.getElementById('refresh-market');
                 if (!button) return false;
                 button.click();
@@ -87,9 +88,9 @@ private struct AdvisorWebView: NSViewRepresentable {
                     if (document.getElementById('market-result')?.textContent.includes('Add a holding')) return true;
                 }
                 return false;
-                """, arguments: [:], in: nil, contentWorld: .page) { result in
-                    if (try? result.get()) as? Bool == true { onChecked() }
-                }
+                """, arguments: [:], in: nil, contentWorld: .page)
+                if checked as? Bool == true { onChecked() }
+            }
         }
     }
 }
