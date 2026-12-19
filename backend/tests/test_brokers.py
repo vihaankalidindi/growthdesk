@@ -135,10 +135,10 @@ class BrokerTests(unittest.TestCase):
                 IBKRPaperAdapter(audit, "U123")
             def transport(method, url, payload):
                 if method == "GET":
-                    return 200, [{"accountId": "DU123"}]
+                    return 200, {"accounts": ["DU123"]}
                 return 200, [{"id": "reply-1", "message": ["Confirm this order"]}]
             adapter = IBKRPaperAdapter(audit, "DU123", transport=transport)
-            with self.assertRaisesRegex(BrokerError, "requires order confirmation"):
+            with self.assertRaisesRegex(BrokerError, "requested an additional confirmation"):
                 adapter.submit_bracket(conid=123, symbol="SPY", units=1, limit=100,
                                        stop=95, target=110, client_id="paper-1",
                                        risk=RiskDecision(True, 1, ()), approved=True)
@@ -155,10 +155,10 @@ class BrokerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             audit = BrokerAudit(Path(directory) / "audit.sqlite")
             client = SimpleNamespace(
-                connections=SimpleNamespace(list_brokerage_authorizations=lambda: SimpleNamespace(body=[
+                connections=SimpleNamespace(list_brokerage_authorizations=lambda **_: SimpleNamespace(body=[
                     {"id": "fid-1", "brokerage": {"slug": "FIDELITY"}, "disabled": False},
                     {"id": "other", "brokerage": {"slug": "ALPACA"}, "disabled": False}])),
-                account_information=SimpleNamespace(list_all_user_accounts=lambda: SimpleNamespace(body={
+                account_information=SimpleNamespace(list_all_user_accounts=lambda **_: SimpleNamespace(body={
                     "results": [{"id": "f", "kind": "investment", "connection_id": "fid-1"},
                                 {"id": "a", "kind": "investment", "connection_id": "other"}]})))
             adapter = FidelityReadOnlyAdapter(audit, secrets=FakeSecrets())

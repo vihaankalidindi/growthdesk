@@ -7,6 +7,8 @@ enum DeskPage: String, CaseIterable {
     case localAI = "Local AI"
     case guide = "Guide"
     case overview = "Overview"
+    case advisor = "Portfolio Advisor"
+    case monitor = "Monitoring"
     case paper = "Paper trading"
     case positions = "Positions"
     case orders = "Orders"
@@ -18,6 +20,8 @@ enum DeskPage: String, CaseIterable {
     var icon: String {
         switch self {
         case .overview: "square.grid.2x2"
+        case .advisor: "chart.pie"
+        case .monitor: "bell"
         case .paper: "chart.xyaxis.line"
         case .positions: "square.stack.3d.up"
         case .orders: "ticket"
@@ -127,6 +131,10 @@ struct TradingDashboard: View {
     @AppStorage("GrowthDeskCurrentPage") private var page = DeskPage.localAI
     @AppStorage("GrowthDeskGuideSection") private var guideSection = "Start paper trading"
     @State private var confirmReplay = false
+    @AppStorage("GrowthDeskOrderStrategy") private var orderStrategy = "dual_momentum"
+    @AppStorage("GrowthDeskReplayStrategy") private var replayStrategy = "dual_momentum"
+    @State private var smokeVisited: Set<DeskPage> = []
+    @State private var advisorChecked = false
     @AppStorage("GrowthDeskLiveCapitalDraft") private var liveCapital = ""
     @AppStorage("GrowthDeskMaxLossDraft") private var maxLoss = ""
     @AppStorage("GrowthDeskIBKRAccountDraft") private var ibkrAccount = ""
@@ -161,9 +169,12 @@ struct TradingDashboard: View {
             }
             .background(Palette.background)
             .tint(Palette.mint)
+            .task(id: backend.connected) {
+                if backend.connected && backend.isSmokeTest { await checkPackagedWindow() }
+            }
             .confirmationDialog("Replace historical paper replay?", isPresented: $confirmReplay) {
                 Button("Reset and run replay", role: .destructive) {
-                    Task { await backend.runPaper(confirmReset: true) }
+                    Task { await backend.runPaper(confirmReset: true, strategy: replayStrategy) }
                 }
             } message: {
                 Text("The prior paper account and fills remain in the audit history. A new replay starts at the beginning of the selected dates.")
@@ -220,35 +231,115 @@ struct TradingDashboard: View {
     }
 
     private var mainContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                if !backend.connected {
-                    DeskCard {
-                        Text("The local Python service is starting.").font(.headline)
-                        Text("The app keeps its data on this Mac. Python 3.11 or later is required.")
-                            .foregroundStyle(.secondary)
+        Group {
+            if backend.connected, page == .advisor, let url = backend.advisorURL {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Portfolio Advisor").font(.title2.weight(.semibold))
+                    Text("Review holdings you enter manually and check public prices. Use Positions for a broker snapshot.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    AdvisorView(url: url, token: backend.localToken,
+                                onChecked: backend.isSmokeTest ? { advisorChecked = true } : nil)
+                        .id(url)
+                }.padding(16).onAppear { smokeVisited.insert(.advisor) }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        header
+                        if !backend.connected {
+                            DeskCard {
+                                Text(backend.startupFailed ? "GrowthDesk could not connect" : "Opening your dashboard…")
+                                    .font(.headline)
+                                if backend.startupFailed { Button("Retry") { backend.start() } }
+                            }
+                        } else {
+                            pageContent.id(page).onAppear { smokeVisited.insert(page) }
+                        }
                     }
-                } else {
-                    switch page {
-                    case .overview: overview
-                    case .paper: paperPage
-                    case .positions: positionsPage
-                    case .orders: ordersPage
-                    case .strategies: strategyPage
-                    case .risk: riskPage
-                    case .brokers: brokersPage
-                    case .journal: journalPage
-                    case .localAI: LocalAIView(backend: backend, page: $page)
-                    case .guide: guidePage
-                    }
+                    .padding(20)
+                    .frame(maxWidth: 1120)
+                    .frame(maxWidth: .infinity)
                 }
             }
-            .padding(20)
-            .frame(maxWidth: 1120)
-            .frame(maxWidth: .infinity)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var pageContent: some View {
+        switch page {
+        case .overview: overview
+        case .advisor: Text("Opening Portfolio Advisor…")
+        case .monitor: monitorPage
+        case .paper: paperPage
+        case .positions: positionsPage
+        case .orders: ordersPage
+        case .strategies: strategyPage
+        case .risk: riskPage
+        case .brokers: brokersPage
+        case .journal: journalPage
+        case .localAI: LocalAIView(backend: backend, page: $page)
+        case .guide: guidePage
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @MainActor private func checkPackagedWindow() async {
+        guard let root = ProcessInfo.processInfo.environment["GROWTHDESK_MAC_SMOKE_DIR"] else { return }
+        var resized = false
+        for width: CGFloat in [1180, 760] {
+            for _ in 0..<30 where NSApp.windows.first(where: { $0.isVisible && $0.title == "GrowthDesk" }) == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "GrowthDesk" }) else { return }
+            window.setContentSize(NSSize(width: width, height: 780))
+            resized = abs(window.contentLayoutRect.width - width) < 20
+            smokeVisited.removeAll()
+            for item in DeskPage.allCases {
+                page = item
+                for _ in 0..<50 where !smokeVisited.contains(item) {
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                if item == .advisor {
+                    for _ in 0..<30 where !advisorChecked { try? await Task.sleep(for: .milliseconds(120)) }
+                }
+            }
+            guard Set(DeskPage.allCases) == smokeVisited, resized else { return }
+        }
+        for _ in 0..<30 where !advisorChecked { try? await Task.sleep(for: .milliseconds(100)) }
+        guard advisorChecked, backend.connected, flag(backend.status, "risk_tests_passed"),
+              !flag(backend.gate, "live_allowed"),
+              backend.research["results"] != nil else { return }
+        let report: [String: Any] = ["screens": DeskPage.allCases.map(\.rawValue),
+                                     "advisor_refresh": advisorChecked, "responsive_window": resized]
+        if let data = try? JSONSerialization.data(withJSONObject: report) {
+            try? data.write(to: URL(fileURLWithPath: root).appendingPathComponent("window.json"), options: .atomic)
+        }
+    }
+
+    private var monitorPage: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            DeskCard {
+                Toggle("Monitor broker accounts while GrowthDesk is open", isOn: Binding(
+                    get: { flag(backend.settings, "monitor_enabled") },
+                    set: { enabled in Task { await backend.setMonitorEnabled(enabled) } }))
+                Text("Checks open orders and account equity every minute. Alerts and reports appear here. macOS notifications are optional.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Check connected brokers") { Task { await backend.checkMonitoring() } }.disabled(backend.busy)
+                if let checked = backend.monitoring["checked_at"] as? String {
+                    Text("Last checked \(checked)").font(.caption).foregroundStyle(.secondary)
+                }
+                if let status = backend.monitoring["message"] as? String { Text(status).font(.callout) }
+                let accounts = object(backend.monitoring, "accounts")
+                ForEach(accounts.keys.sorted(), id: \.self) { name in
+                    Text("\(name) · \(text(accounts, name))").font(.callout).textSelection(.enabled)
+                }
+            }
+            let alerts = backend.monitoring["events"] as? [[String: Any]] ?? []
+            ForEach(Array(alerts.enumerated()), id: \.offset) { _, alert in
+                DeskCard {
+                    Text(text(alert, "title")).font(.headline)
+                    Text(text(alert, "message")).font(.callout)
+                    Text(text(alert, "at")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private var header: some View {
@@ -342,19 +433,23 @@ struct TradingDashboard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Historical paper replay").font(.title3.weight(.semibold))
-                        Text("SPY and QQQ · dual momentum · isolated simulated balance")
+                        Text("SPY and QQQ · simulated balance")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Run replay") { confirmReplay = true }
                         .buttonStyle(.borderedProminent).disabled(backend.busy)
                 }
-                Text("This is a fixed test of the same SPY/QQQ rule from \(text(backend.paper, "start")) through \(text(backend.paper, "end")). Repeating it on the same data and seed gives the same chart. It is separate from your Alpaca paper balance.")
+                Picker("Replay strategy", selection: $replayStrategy) {
+                    Text("Dual momentum").tag("dual_momentum")
+                    Text("ETF trend").tag("etf_trend")
+                }
+                Text("Saved report covers \(text(backend.paper, "start")) through \(text(backend.paper, "end")). The same dates, limits and strategy produce the same result. Broker paper accounts have separate balances.")
                     .font(.callout)
                 if let runAt = backend.paper["run_at"] as? String {
                     Text("Last recalculated \(runAt)").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("This replay uses adjusted prices, modeled spread and ATR slippage, limit orders, partial fills, and sell fee allowance. No queue position, latency, deep book, price improvement, or market impact is modeled.")
+                Text(text(backend.paper, "model", fallback: "The replay uses daily prices and estimated trading costs."))
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Test another ticker in Local AI") { page = .localAI }
                 Text("Paper profit does not prove this will make money live.")
@@ -383,7 +478,7 @@ struct TradingDashboard: View {
             DeskCard {
                 HStack {
                     VStack(alignment: .leading) {
-                        Text("Alpaca forward paper account").font(.headline)
+                        Text(text(backend.settings, "broker") == "ibkr" ? "IBKR paper account" : "Alpaca forward paper account").font(.headline)
                         Text("Broker paper marks and fills are tracked separately from the historical replay.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
@@ -391,7 +486,7 @@ struct TradingDashboard: View {
                     Button("Sync paper account") { Task { await backend.syncPaper() } }
                         .disabled(backend.busy)
                 }
-                Text("Alpaca is the broker sandbox for new paper orders and daily account marks. Connect its paper keys in Brokers, request a proposal in Orders during market hours, approve it if one appears, then sync after the session. Syncing without a filled order or new completed session cannot change this account history.")
+                Text("Connect your practice account in Brokers. Open Orders during market hours to request a proposal. Completed Alpaca sessions and confirmed fills contribute to the live gate.")
                     .font(.callout)
                 Button("View full forward paper report") { Task { await backend.viewForwardReport() } }
                     .disabled(backend.busy)
@@ -406,6 +501,7 @@ struct TradingDashboard: View {
         let fills = backend.forwardReport["fills"] as? [[String: Any]] ?? []
         let initialEquity = number(marks.first ?? [:], "equity") ?? 0
         let initialSPY = number(marks.first ?? [:], "spy_close") ?? 1
+        let initialQQQ = number(marks.first ?? [:], "qqq_close")
         return DeskCard {
             Text("Full forward paper report").font(.title3.weight(.semibold))
             Text("\(marks.count) observed paper dates · \(fills.count) confirmed broker fills")
@@ -435,10 +531,17 @@ struct TradingDashboard: View {
                                  series: .value("Series", "SPY buy and hold"))
                             .foregroundStyle(by: .value("Series", "SPY buy and hold"))
                             .lineStyle(StrokeStyle(lineWidth: 2, dash: [6, 3]))
+                        if let initialQQQ, let close = number(mark, "qqq_close") {
+                            LineMark(x: .value("Session", index),
+                                     y: .value("Equity", initialEquity * close / initialQQQ),
+                                     series: .value("Series", "QQQ buy and hold"))
+                                .foregroundStyle(by: .value("Series", "QQQ buy and hold"))
+                                .lineStyle(StrokeStyle(lineWidth: 2, dash: [2, 3]))
+                        }
                     }
                 }
                 .chartForegroundStyleScale(["Paper account": Palette.mint,
-                                            "SPY buy and hold": Palette.orange])
+                                            "SPY buy and hold": Palette.orange, "QQQ buy and hold": Palette.purple])
                 .chartLegend(position: .bottom, alignment: .leading)
                 .frame(height: 210)
             }
@@ -457,7 +560,11 @@ struct TradingDashboard: View {
                     .foregroundStyle(text(backend.settings, "mode") == "paper" ? Palette.mint : Palette.orange)
                 Text("A proposal is not an order. Recheck its size, limit, stop and target before approving. A submitted order is not a fill.")
                     .font(.callout).foregroundStyle(.secondary)
-                if text(backend.settings, "broker") == "alpaca" {
+                if text(backend.settings, "broker") != "fidelity" {
+                    Picker("ETF strategy", selection: $orderStrategy) {
+                        Text("Dual momentum").tag("dual_momentum")
+                        Text("ETF trend (paper)").tag("etf_trend")
+                    }.disabled(text(backend.settings, "mode") == "live")
                     Text(text(backend.orderCheck, "headline", fallback: "Checking the current ETF rule…"))
                         .font(.headline)
                     if let signal = backend.orderCheck["signal"] as? String {
@@ -471,14 +578,22 @@ struct TradingDashboard: View {
                     }
                     HStack {
                         Button("Refresh saved proposals") { Task { await backend.loadOrderCheck() } }
-                        Button("Generate ETF proposal") { Task { await backend.proposeOrder() } }
+                        Button("Generate ETF proposal") {
+                            let strategy = text(backend.settings, "mode") == "live" ? "dual_momentum" : orderStrategy
+                            Task { await backend.proposeOrder(strategy: strategy) }
+                        }
                         .buttonStyle(.borderedProminent).disabled(backend.busy)
                     }
                     if text(backend.settings, "mode") == "live" {
                         Button("Sync live account and order fills") { Task { await backend.syncLive() } }
                             .disabled(backend.busy)
+                    } else {
+                        Button("Sync paper account and order fills") { Task { await backend.syncPaper() } }
+                            .disabled(backend.busy)
                     }
-                    Text("The rule only considers SPY or QQQ. Generate also checks Alpaca's current quote, account, holdings, and risk limits, so it can still return no proposal. It sends nothing unless you approve, except when Paper ETF approval is set to Auto.")
+                    Text(text(backend.settings, "broker") == "ibkr"
+                         ? "IBKR paper proposals require confirmation here and a fresh quote from your local Gateway."
+                         : "Alpaca sends an order after your approval or when the selected mode allows ETF auto-execution.")
                         .font(.caption).foregroundStyle(.secondary)
                     Text(text(backend.orderCheck, "next_step", fallback: "Opening this page never places an order."))
                         .font(.caption).foregroundStyle(.secondary)
@@ -487,15 +602,12 @@ struct TradingDashboard: View {
                             .font(.callout)
                             .foregroundStyle(backend.orderNoticeIsError ? Palette.orange : Palette.mint)
                     }
-                } else if text(backend.settings, "broker") == "fidelity" {
+                } else {
                     Button("Show manual Fidelity signal") { Task { await backend.loadFidelitySignal() } }
                         .buttonStyle(.borderedProminent).disabled(backend.busy)
-                } else {
-                    Text("IBKR paper adapter requires a configured local Gateway. Order entry from this screen is not available yet.")
-                        .foregroundStyle(Palette.orange)
                 }
             }
-            if !backend.fidelitySignal.isEmpty {
+            if text(backend.settings, "broker") == "fidelity", !backend.fidelitySignal.isEmpty {
                 DeskCard {
                     Text("Fidelity handoff · \(text(backend.fidelitySignal, "as_of"))")
                         .font(.headline)
@@ -533,12 +645,19 @@ struct TradingDashboard: View {
                     }.font(.callout.monospacedDigit())
                     Text(text(proposal, "sizing"))
                         .font(.caption).foregroundStyle(.secondary)
+                    let broker = text(proposal, "broker", fallback: "alpaca")
                     if text(row, "status") == "pending" {
                         Text("Expires \(text(row, "expires_at"))")
                             .font(.caption).foregroundStyle(.secondary)
-                        Button("Approve and send to Alpaca") {
-                            Task { await backend.approveOrder(text(row, "id")) }
-                        }.buttonStyle(.borderedProminent).disabled(backend.busy)
+                        HStack {
+                            Button("Approve and send to \(broker == "ibkr" ? "IBKR paper" : "Alpaca")") {
+                                Task { await backend.approveOrder(text(row, "id")) }
+                            }.buttonStyle(.borderedProminent)
+                                .disabled(backend.busy || text(backend.settings, "broker") != broker ||
+                                          text(backend.settings, "mode") != text(row, "mode"))
+                            Button("Discard unsent proposal") { Task { await backend.discardOrder(text(row, "id")) } }
+                                .disabled(backend.busy)
+                        }
                     }
                     let response = object(row, "response")
                     if !text(proposal, "explanation", fallback: "").isEmpty {
@@ -547,6 +666,10 @@ struct TradingDashboard: View {
                     }
                     if !response.isEmpty {
                         Text(text(response, "message")).font(.caption).foregroundStyle(.secondary)
+                        if let filled = number(response, "filled_units"), filled > 0 {
+                            Text("Filled \(metricNumber(filled)) shares at \(sharePrice(number(response, "average_price"))) average")
+                                .font(.caption)
+                        }
                     }
                 }
             }
@@ -679,10 +802,10 @@ struct TradingDashboard: View {
                 DeskCard {
                     Text("\(text(backend.brokerSnapshot, "broker").uppercased()) · \(text(backend.brokerSnapshot, "mode").uppercased())")
                         .font(.headline)
-                    if let equity = Double(text(account, "equity")) {
+                    if let equity = number(account, "equity") {
                         Text("Equity \(dollars(equity))")
                     }
-                    if let cash = Double(text(account, "cash")) {
+                    if let cash = number(account, "cash") {
                         Text("Cash \(dollars(cash))")
                     }
                     if flag(account, "read_only") {
@@ -696,14 +819,7 @@ struct TradingDashboard: View {
                     if positions.isEmpty { Text("No positions were returned.").foregroundStyle(.secondary) }
                     ForEach(Array(positions.enumerated()), id: \.offset) { _, row in
                         Divider()
-                        HStack {
-                            Text(text(row, "symbol", fallback: text(row, "contractDesc",
-                                 fallback: text(row, "account_id"))))
-                                .font(.callout.weight(.semibold))
-                            Spacer()
-                            Text("Qty \(text(row, "qty", fallback: text(row, "position")))")
-                            Text("Value \(text(row, "market_value", fallback: text(row, "mktValue")))")
-                        }.font(.callout)
+                        snapshotRow(row, fidelity: text(backend.brokerSnapshot, "broker") == "fidelity")
                     }
                 }
             }
@@ -715,6 +831,29 @@ struct TradingDashboard: View {
                 manualCashInput = saved.stringValue
             }
         }
+    }
+
+    private func snapshotRow(_ row: [String: Any], fidelity: Bool) -> some View {
+        let currency = text(row, "currency", fallback: "USD")
+        let value = sharePrice(number(row, "market_value"), currency: currency)
+        let symbol = text(row, "symbol", fallback: "Ticker unavailable")
+        let cash = text(row, "kind") == "cash"
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(cash ? "\(symbol) · Cash" : symbol).font(.callout.weight(.semibold))
+            if let name = row["account_name"] as? String { Text(name).font(.caption).foregroundStyle(.secondary) }
+            if cash {
+                Text(value)
+            } else {
+                Text("\(text(row, "qty", fallback: metricNumber(number(row, "qty")))) shares · Value \(value)")
+                Text("Share price \(sharePrice(number(row, "price") ?? number(row, "current_price"), currency: currency)) · Average cost \(sharePrice(number(row, "avg_entry_price"), currency: currency))")
+                Text("Gain or loss \(sharePrice(number(row, "unrealized_pl"), currency: currency)) · \(percent(number(row, "unrealized_plpc")))")
+                if fidelity {
+                    Text("Weight \(percent(number(row, "weight"))) · Day change \(percent(number(row, "day_change_pct").map { $0 / 100 }))")
+                    Text("Broker data as of \(text(row, "as_of", fallback: "time unavailable"))")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }.font(.callout)
     }
 
     private var fidelityTarget: String {
@@ -844,7 +983,7 @@ struct TradingDashboard: View {
         VStack(alignment: .leading, spacing: 18) {
             DeskCard {
                 Text("What this page does").font(.title3.weight(.semibold))
-                Text("A strategy is a fixed rule for choosing a trade. Right now only Dual momentum can make an Alpaca SPY/QQQ order proposal. The other rows show research or rules that failed the required test. Their switches cannot unlock stock trades. Your loss limits live in Risk & controls.")
+                Text("A strategy is a fixed rule for choosing a trade. Dual momentum and ETF trend can generate SPY or QQQ paper proposals when enabled. Use Risk & controls to set your loss limits before requesting a proposal.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Button("Open Risk & controls") { page = .risk }
@@ -879,7 +1018,7 @@ struct TradingDashboard: View {
                                 .foregroundStyle(name == "dual_momentum" ? Palette.mint : Palette.orange)
                         }
                         Spacer()
-                        if name == "dual_momentum" {
+                        if flag(item, "paper_enabled") {
                             Toggle("Use for ETF Orders", isOn: setting("strategies." + name,
                                 in: object(backend.settings, "strategies"), key: name))
                                 .toggleStyle(.switch).disabled(!flag(item, "paper_enabled"))
@@ -968,7 +1107,7 @@ struct TradingDashboard: View {
                     Toggle(name.uppercased(), isOn: setting("assets." + name,
                            in: object(backend.settings, "assets"), key: name))
                 }
-                Text("Options and short positions require a validated paper strategy and a known maximum loss before an order can be proposed.")
+                Text("Stock, options and short order entry is locked. These preferences affect research and risk checks. A strategy must pass validation before it can submit orders.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             DeskCard {
@@ -1045,6 +1184,12 @@ struct TradingDashboard: View {
                        setting("performance_override", in: backend.settings, key: "performance_override"))
                 Toggle("Enable live trading when the gate allows it", isOn:
                        setting("live_enabled_by_user", in: backend.settings, key: "live_enabled_by_user"))
+                Toggle("Enable live ETF proposals", isOn:
+                       setting("live_etfs_enabled", in: backend.settings, key: "live_etfs_enabled"))
+                    .disabled(!flag(backend.gate, "live_allowed"))
+                ForEach(gateReasons, id: \.self) { reason in
+                    Label(reason, systemImage: "lock").font(.caption).foregroundStyle(Palette.orange)
+                }
             }
         }
     }
@@ -1160,7 +1305,15 @@ struct TradingDashboard: View {
                         Task { await backend.update("ibkr_paper_account_id", ibkrAccount) }
                     }.disabled(ibkrAccount.isEmpty)
                 }
-                Text("IBKR positions can be read on the Positions page after the local Gateway is authenticated.")
+                HStack {
+                    Link("IBKR Gateway setup", destination: URL(string: "https://www.interactivebrokers.com/campus/ibkr-api-page/cpapi-v1/")!)
+                    Button("Choose Gateway certificate…") {
+                        let panel = NSOpenPanel()
+                        panel.message = "Choose the public PEM certificate for your local IBKR Gateway."
+                        if panel.runModal() == .OK, let url = panel.url { backend.saveGatewayCertificate(url) }
+                    }
+                }
+                Text("Sign into the Gateway with your paper account. In Positions, click Refresh from selected broker. Then open Orders to request an ETF proposal.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

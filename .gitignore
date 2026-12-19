@@ -14,3 +14,6 @@ advisor/.env
 advisor/config.json
 advisor/.venv/
 
+.venv/
+dist/*.pkg
+dist/SHA256SUMS.txt

@@ -56,7 +56,11 @@ def paper_metrics(account: PaperAccount, bars: dict[str, list[Bar]], first_index
         "fills": len(account.fills), "halted": account.halted,
         "benchmark": reference,
         "underperformed_spy": values[-1] < reference["SPY"]["ending_equity"],
-        "model": "Adjusted prices include dividends. No queue position, latency, deep-book fill, price improvement, or market impact is modeled. Ten percent of eligible orders fill partially by seeded random draw. Paper profit does not prove this will make money live."
+        "model": ("Adjusted prices incorporate dividend returns without separate cash credits. The model uses daily bars, "
+                  "spread and ATR slippage, and estimated sell fees. It assumes no price improvement or market impact. "
+                  "There is no queue position, latency, opening-window, or deep-book model. Ten percent of eligible "
+                  "orders of at least two shares fill partially by seeded random draw. "
+                  "Paper profit does not prove this will make money live.")
     }
 
 
@@ -80,96 +84,92 @@ def run_historical_paper(histories: dict[str, list[Bar]], *,
     events: list[tuple[str, str, dict]] = [("paper_replay_started", dates[first],
                                            {"strategy": strategy.name, "capital": capital, "historical": True})]
     account.mark(dates[first], {symbol: bars[symbol][first].close for symbol in bars})
+    date_index = {day: index for index, day in enumerate(dates)}
     for i in range(first, last):
-        today = dates[i]
-        next_day = dates[i+1]
+        today, next_day = dates[i:i+2]
         signal_prices = {symbol: series[i].close for symbol, series in bars.items()}
         next_prices = {symbol: series[i+1].close for symbol, series in bars.items()}
-        state.observe(today, account.equity(signal_prices), config)
-        if state.halted:
-            account.halted = True
-        # Existing protective stops remain active after a kill switch. A gap can fill
-        # below the stop, and the paper report shows that loss.
+        equity = account.equity(signal_prices)
+        state.observe(today, equity, config)
+        rebalance = (i - first) % strategy.schedule == 0
+        held_weights = {symbol: position.units * signal_prices[symbol] / equity
+                        for symbol, position in account.positions.items()}
+        held_days = {symbol: i - date_index[position.entry_date] for symbol, position in account.positions.items()}
+        target = strategy.target(bars, i, held_weights, held_days) if rebalance else {}
+        if rebalance:
+            events.append(("paper_signal", today, {"strategy": strategy.name, "target": target}))
+        had_positions = bool(account.positions)
         for symbol, position in list(account.positions.items()):
             next_bar = bars[symbol][i+1]
+            volatility = atr(bars[symbol], i)
+            adverse = signal_prices[symbol] * 0.0003 + 0.05 * volatility
             if next_bar.low <= position.stop_loss:
-                volatility = atr(bars[symbol], i)
-                adverse = next_bar.close * 0.0003 + 0.05 * volatility
-                execution = max(0.01, min(position.stop_loss, next_bar.open) - adverse)
+                # If both sides traded, use the adverse exit. Daily bars cannot
+                # establish the intraday sequence or guarantee a stop fill price.
                 units = position.units
-                fee = units * execution * 0.00001
-                pnl = units * (execution - position.cost_basis) - fee
+                price = max(0.01, min(position.stop_loss, next_bar.open) - adverse)
                 fill = PaperFill(str(uuid4()), position.strategy, "protective ATR stop", today,
-                                 next_day, symbol, "sell", units, units, execution,
-                                 position.stop_loss, None, "Existing stop", units * adverse,
-                                 0, fee, False, pnl,
-                                 (date.fromisoformat(next_day) - date.fromisoformat(position.entry_date)).days)
+                                 next_day, symbol, "sell", units, units, price,
+                                 position.stop_loss, position.target_price, "Entry risk stop", units * adverse,
+                                 0, units * price * 0.00001, False)
+            elif position.target_price and next_bar.high >= position.target_price:
+                order = PaperOrder(str(uuid4()), strategy.name, "profit target", today, symbol, "sell",
+                                   position.units, position.target_price, position.stop_loss,
+                                   position.target_price, "Profit target from entry", volatility)
+                fill = model.try_fill(order, next_bar)
+            elif rebalance and symbol not in target:
+                order = PaperOrder(str(uuid4()), strategy.name, "strategy exit", today, symbol, "sell",
+                                   position.units, signal_prices[symbol] - adverse, position.stop_loss,
+                                   position.target_price, "Target moved to cash or another ETF", volatility)
+                fill = model.try_fill(order, next_bar)
+                if fill is None:
+                    events.append(("paper_unfilled", next_day, {"order_id": order.order_id, "symbol": symbol}))
+            else:
+                continue
+            if fill:
+                pnl = fill.filled_units * (fill.price - position.cost_basis) - fill.regulatory_fee - fill.commission
+                fill = replace(fill, realized_pnl=pnl, holding_sessions=i + 1 - date_index[position.entry_date])
                 account.apply_fill(fill)
                 events.append(("paper_fill", next_day, asdict(fill)))
-        if (i - first) % strategy.schedule == 0:
-            held_weights = {symbol: position.units * signal_prices[symbol] / account.equity(signal_prices)
-                            for symbol, position in account.positions.items()}
-            held_days = {symbol: (date.fromisoformat(today) - date.fromisoformat(position.entry_date)).days
-                         for symbol, position in account.positions.items()}
-            target = strategy.target(bars, i, held_weights, held_days)
-            events.append(("paper_signal", today, {"strategy": strategy.name, "target": target}))
-            for symbol, position in list(account.positions.items()):
-                if symbol in target:
-                    continue
-                volatility = atr(bars[symbol], i)
-                limit = signal_prices[symbol] - max(signal_prices[symbol] * 0.0003, 0.05 * volatility)
-                order = PaperOrder(str(uuid4()), strategy.name, "strategy exit", today, symbol,
-                                   "sell", position.units, limit, position.stop_loss, None,
-                                   "Strategy target moved to cash or another ETF", volatility)
-                fill = model.try_fill(order, bars[symbol][i+1])
-                if fill:
-                    fee = fill.regulatory_fee
-                    pnl = fill.filled_units * (fill.price - position.cost_basis) - fee
-                    fill = replace(fill, realized_pnl=pnl,
-                                   holding_sessions=(date.fromisoformat(next_day) -
-                                                     date.fromisoformat(position.entry_date)).days)
+        if rebalance and not had_positions and target:
+            symbol = max(target, key=target.get)
+            mid = signal_prices[symbol]
+            volatility = atr(bars[symbol], i)
+            allowance = mid * 0.0003 + 0.05 * volatility
+            limit = mid + allowance
+            intent = TradeIntent(symbol, "etf", "long", limit, volatility, limit - 2 * volatility,
+                                 limit, mid * 0.9997, mid * 1.0003,
+                                 int(mean(bar.volume for bar in bars[symbol][i-19:i+1])),
+                                 minutes_after_open=390)
+            decision = assess(intent, portfolio_snapshot(account, signal_prices), config, state, today)
+            events.append(("risk_decision", today, {"symbol": symbol, "allowed": decision.allowed,
+                                                    "units": decision.units, "reasons": decision.reasons,
+                                                    "sizing": decision.sizing_reason}))
+            if decision.allowed:
+                order = PaperOrder(str(uuid4()), strategy.name, "ETF rule entry", today, symbol,
+                                   "buy", decision.units, limit, intent.stop, limit + 2 * (limit - intent.stop),
+                                   decision.sizing_reason, volatility)
+                next_bar = bars[symbol][i+1]
+                fill = model.try_fill(order, next_bar)
+                if fill is None:
+                    events.append(("paper_unfilled", next_day, {"order_id": order.order_id, "symbol": symbol}))
+                else:
+                    # The limit covers worst-case entry risk. A closing price from
+                    # the execution day is never used to size this earlier order.
                     account.apply_fill(fill)
                     events.append(("paper_fill", next_day, asdict(fill)))
-                else:
-                    events.append(("paper_unfilled", next_day, {"order_id": order.order_id, "symbol": symbol}))
-            if not account.positions and target and not state.halted:
-                symbol = max(target, key=target.get)
-                mid = signal_prices[symbol]
-                volatility = atr(bars[symbol], i)
-                allowance = max(mid * 0.0003, 0.05 * volatility)
-                limit = mid + allowance
-                intent = TradeIntent(symbol, "etf", "long", limit, volatility, limit - 2 * volatility,
-                                     limit, mid * 0.9997, mid * 1.0003,
-                                     int(mean(bar.volume for bar in bars[symbol][i-19:i+1])),
-                                     minutes_after_open=390)
-                decision = assess(intent, portfolio_snapshot(account, signal_prices), config, state, today)
-                events.append(("risk_decision", today, {"allowed": decision.allowed,
-                                                        "units": decision.units, "reasons": decision.reasons,
-                                                        "sizing": decision.sizing_reason}))
-                if decision.allowed:
-                    order = PaperOrder(str(uuid4()), strategy.name, "positive 252-session relative and absolute momentum",
-                                       today, symbol, "buy", decision.units, limit, intent.stop,
-                                       limit + 2 * (limit - intent.stop), decision.sizing_reason, volatility)
-                    fill = model.try_fill(order, bars[symbol][i+1])
-                    if fill:
-                        # Recheck at execution with the actual modeled fill price and current equity.
-                        execution_intent = replace(intent, price=fill.price, limit=fill.price)
-                        fill_decision = assess(execution_intent, portfolio_snapshot(account, next_prices),
-                                               config, state, next_day)
-                        if fill_decision.allowed:
-                            units = min(fill.filled_units, fill_decision.units)
-                            fill = replace(fill, filled_units=units,
-                                           assumed_slippage=fill.assumed_slippage * units / fill.filled_units,
-                                           sizing_reason=fill_decision.sizing_reason)
-                            account.apply_fill(fill)
-                            events.append(("paper_fill", next_day, asdict(fill)))
-                        else:
-                            events.append(("risk_block", next_day, {"reasons": fill_decision.reasons}))
-                    else:
-                        events.append(("paper_unfilled", next_day, {"order_id": order.order_id, "symbol": symbol}))
-            elif target and state.halted:
-                events.append(("risk_block", today, {"reasons": [state.halt_reason]}))
-        account.mark(next_day, next_prices)
-        state.observe(next_day, account.equity(next_prices), config)
+                    if next_bar.low <= intent.stop:
+                        price = max(0.01, min(intent.stop, next_bar.open) - allowance)
+                        units, fee = fill.filled_units, fill.filled_units * price * 0.00001
+                        exit_fill = replace(fill, order_id=str(uuid4()), signal="same-session protective stop",
+                                            side="sell", price=price, requested_units=units, partial=False,
+                                            regulatory_fee=fee, realized_pnl=units * (price - fill.price) - fee,
+                                            sizing_reason="Worst-case stop sequence in a daily bar", holding_sessions=0)
+                        account.apply_fill(exit_fill)
+                        events.append(("paper_fill", next_day, asdict(exit_fill)))
+        close_equity = account.mark(next_day, next_prices)
+        state.observe(next_day, close_equity, config)
         account.halted = state.halted
-    return account, paper_metrics(account, bars, first, last), events
+    metrics = paper_metrics(account, bars, first, last)
+    metrics["strategy"] = strategy.name
+    return account, metrics, events

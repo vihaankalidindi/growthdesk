@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from hmac import compare_digest
@@ -19,8 +20,10 @@ from math import ceil, isfinite
 from urllib.parse import urlsplit
 import json
 import os
+import signal
 import unittest
-from .brokers import AlpacaAdapter, BrokerAudit, BrokerError, BrokerSecrets, FidelityReadOnlyAdapter, IBKRPaperAdapter
+from .brokers import (AlpacaAdapter, BrokerAudit, BrokerError, BrokerSecrets, FidelityReadOnlyAdapter,
+                      IBKRPaperAdapter, OrderRejected, OrderUncertain, broker_number)
 from .data import MarketStore, app_data_dir, fetch_yahoo, load_universe
 from .paper import PaperJournal
 from .paper_replay import run_historical_paper, atr
@@ -30,9 +33,11 @@ from .research import generate
 from .scenarios import run_scenarios
 from .decision_notes import historical_decision_notes
 from .settings import SettingsStore
-from .strategies import DualMomentum
+from .strategies import DualMomentum, ETFTrend
 from .risk import RiskConfig, TradeIntent, Portfolio, assess
 from .market_research import MarketResearch, TICKER, _fresh_quote, _positive
+from .monitoring import Monitoring
+from .legacy import stop_legacy
 
 METRIC_GLOSSARY = {
     "net_sharpe": "Annualized mean return divided by return volatility after modeled costs; unstable with small samples.",
@@ -47,6 +52,7 @@ class Service:
     def __init__(self, data_dir: Path, report_dir: Path, tests_dir: Path):
         data_dir.mkdir(parents=True, exist_ok=True)
         report_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir = data_dir
         self.market = MarketStore(data_dir / "market.sqlite")
         self.paper = PaperJournal(data_dir / "paper.sqlite")
         self.audit = BrokerAudit(data_dir / "broker_audit.sqlite")
@@ -76,8 +82,10 @@ class Service:
         self.feed_stop = Event()
         self.feed_thread = Thread(target=self._feed_loop, daemon=True)
         self.feed_thread.start()
+        self.monitor = Monitoring(self)
 
     def close(self):
+        self.monitor.close()
         self.feed_stop.set()
         self.feed_thread.join(timeout=2)
         self.settings.close()
@@ -87,7 +95,7 @@ class Service:
 
     def status(self):
         source = self.market.source("SPY")
-        return {"service": "GrowthDesk", "mode": self.settings.get()["mode"],
+        return {"service": "GrowthDesk", "version": "1.0.0", "mode": self.settings.get()["mode"],
                 "data_as_of": self.market.get("SPY")[-1].date if source else None,
                 "market_provider": source[0] if source else None,
                 "risk_tests_passed": self.settings.risk_tests_passed,
@@ -99,6 +107,8 @@ class Service:
         names = self.broker_secrets.replace(values)
         self.settings.log("keychain_handoff", "Native app passed broker keys to local service memory",
                           {"services": names})
+        if self.settings.get()["monitor_enabled"]:
+            self.monitor.wake.set()
         return {"available": names, "note": "Keys remain in memory and are not returned or written to logs"}
 
     def paper_connection_status(self):
@@ -129,10 +139,12 @@ class Service:
         minute = now.hour * 60 + now.minute - (9 * 60 + 30)
         session_open = now.weekday() < 5 and 15 <= minute < 390
         reasons = []
-        if config["broker"] != "alpaca":
-            reasons.append("Select Alpaca in Brokers for this order route")
-        if not config["assets"]["etfs"] or not config["strategies"]["dual_momentum"]:
-            reasons.append("Enable ETFs and Dual momentum in Strategies and Risk & controls")
+        if config["broker"] == "fidelity":
+            reasons.append("Fidelity is read-only. Use the manual signal below.")
+        elif config["broker"] == "ibkr" and not config["ibkr_paper_account_id"]:
+            reasons.append("Save your IBKR paper DU account in Brokers and log into its Gateway")
+        if not config["assets"]["etfs"] or not any(config["strategies"].get(name) for name in self.settings.paper_admitted):
+            reasons.append("Enable ETFs and an admitted strategy in Strategies and Risk & controls")
         if config["mode"] == "live":
             reasons.extend(self.settings.gate_status()["reasons"])
         if not session_open:
@@ -162,7 +174,7 @@ class Service:
                              else "The rule currently chooses cash" if signal == "cash"
                              else "The current rule has not been checked yet"),
                 "reasons": reasons,
-                "next_step": "Generate proposal checks the live quote, selected account, positions, and risk limits. It may still return no proposal. Opening this page never sends an order."}
+                "next_step": "Generate proposal checks the latest quote, selected account, positions and risk limits."}
 
     def ollama_status(self):
         return self.ollama.status()
@@ -377,7 +389,7 @@ class Service:
         historical = None
         comparison = self.stock_comparison
         if (comparison and comparison.get("watchlist") == config["stock_watchlist"] and
-            (date.today() - date.fromisoformat(comparison["as_of"])).days <= 4):
+            0 <= (date.today() - date.fromisoformat(comparison["as_of"])).days <= 4):
             ranked = comparison.get("risk_first_ranking") or []
             if ranked and (not focus_symbol or focus_symbol in comparison["watchlist"]):
                 ticker = focus_symbol or ranked[0]
@@ -870,17 +882,24 @@ class Service:
                               {"through": artifact["shared_dates"][1]})
             return artifact
 
-    def replay(self, confirm_reset: bool):
+    def replay(self, confirm_reset: bool, strategy_name: str = "dual_momentum"):
         with self.lock:
             old = self.paper.load("historical-dual")
             if old and not confirm_reset:
                 raise ValueError("This replaces the historical paper account. Confirm a reset in the app.")
+            strategies = {"dual_momentum": DualMomentum, "etf_trend": ETFTrend}
+            config = self.settings.get()
+            if not isinstance(strategy_name, str) or strategy_name not in strategies or (
+                    strategy_name not in self.settings.paper_admitted or not config["strategies"].get(strategy_name)):
+                raise ValueError("Enable the selected historical paper strategy in Strategies first")
+            config["risk"]["leverage_enabled"] = False
             histories = self._market_histories(["SPY", "QQQ"])
-            account, report, events = run_historical_paper(histories)
+            account, report, events = run_historical_paper(histories, strategy=strategies[strategy_name](),
+                                                            config=RiskConfig(**config["risk"]))
             previous = self.paper_summary()
             report["run_at"] = datetime.now(timezone.utc).isoformat()
             report["same_data_as_previous"] = bool(
-                old and previous.get("end") == report["end"] and
+                old and previous.get("end") == report["end"] and previous.get("strategy") == strategy_name and
                 previous.get("data_provider") == (self.market.source("SPY") or [None])[0] and
                 abs(float(previous.get("ending_equity", 0)) - report["ending_equity"]) < 0.000001)
             report["data_provider"] = self.market.source("SPY")[0]
@@ -916,72 +935,108 @@ class Service:
             return {"broker": name, "mode": mode, "account": adapter.account(),
                     "positions": adapter.positions(), "orders": adapter.orders()}
         if name == "ibkr":
-            if mode != "paper" or not config["ibkr_paper_account_id"]:
-                raise ValueError("Set an IBKR paper DU account before reading the Gateway")
-            adapter = IBKRPaperAdapter(self.audit, config["ibkr_paper_account_id"])
+            adapter = self._ibkr(config)
             return {"broker": name, "mode": "paper", "account": adapter.account(),
                     "positions": adapter.positions(), "orders": adapter.orders()}
-        adapter = FidelityReadOnlyAdapter(self.audit, secrets=self.broker_secrets)
-        holdings = []
-        for group in adapter.positions():
-            payload = group["positions"]
-            records = payload.get("results", []) if isinstance(payload, dict) else payload
-            for row in records:
-                instrument = row.get("symbol", {})
-                symbol = instrument.get("symbol", "unknown") if isinstance(instrument, dict) else str(instrument)
-                holdings.append({"symbol": symbol, "qty": str(row.get("units", row.get("quantity", "—"))),
-                                 "market_value": str(row.get("market_value", "—")),
-                                 "account_id": group["account_id"]})
-        return {"broker": "fidelity", "mode": "manual read-only", "account": adapter.account(),
-                "positions": holdings, "orders": []}
+        return FidelityReadOnlyAdapter(self.audit, secrets=self.broker_secrets).snapshot()
 
-    def _alpaca_entry_context(self, mode: str, fixed_order: dict | None = None):
+    def _ibkr(self, config: dict):
+        if config["mode"] != "paper" or not config["ibkr_paper_account_id"]:
+            raise ValueError("In Brokers, enter the IBKR paper DU account and sign into the local Gateway")
+        return IBKRPaperAdapter(self.audit, config["ibkr_paper_account_id"],
+                                certificate=self.data_dir / "ibkr-gateway.pem")
+
+    def _alpaca(self, mode):
+        return AlpacaAdapter(paper=mode == "paper", audit=self.audit, secrets=self.broker_secrets)
+
+    def _alpaca_entry_context(self, mode: str, fixed_order: dict | None = None, *, strategy="dual_momentum"):
+        return self._entry_context("alpaca", mode, fixed_order, strategy)
+
+    def _entry_context(self, broker: str, mode: str, fixed_order: dict | None, strategy_name: str):
         config = self.settings.get()
-        if config["mode"] != mode or config["broker"] != "alpaca":
-            raise ValueError("Select the matching Alpaca account mode before proposing an order")
-        if (not config["assets"]["etfs"] or not config["strategies"]["dual_momentum"] or
-            "dual_momentum" not in self.settings.paper_admitted):
-            raise ValueError("ETF and dual momentum must be enabled and admitted by the current research report")
+        if config["mode"] != mode or config["broker"] != broker:
+            raise ValueError("Select the account and mode shown on the proposal")
+        strategies = {"dual_momentum": DualMomentum, "etf_trend": ETFTrend}
+        if (not config["assets"]["etfs"] or strategy_name not in strategies or
+            not config["strategies"].get(strategy_name) or strategy_name not in self.settings.paper_admitted):
+            raise ValueError("Enable an admitted ETF strategy in Strategies and Risk & controls")
         if mode == "live":
             reasons = self.settings.gate_status()["reasons"]
             if reasons:
-                raise ValueError("Live gate locked: " + " ".join(reasons))
-        new_york = datetime.now(ZoneInfo("America/New_York"))
-        minute = new_york.hour * 60 + new_york.minute - (9 * 60 + 30)
-        if new_york.weekday() > 4 or minute < 15 or minute >= 390:
+                raise ValueError("Live gate locked. " + " ".join(reasons))
+            if broker != "alpaca" or not config["live_etfs_enabled"] or strategy_name != "dual_momentum":
+                raise ValueError("Enable live ETFs in Risk & controls. The live route supports Alpaca dual momentum only.")
+        halt = self.settings.halt_status()
+        if halt["halted"]:
+            raise ValueError("Risk halt. " + halt["reason"])
+        now = datetime.now(ZoneInfo("America/New_York"))
+        minute = now.hour * 60 + now.minute - (9 * 60 + 30)
+        if now.weekday() > 4 or minute < 15 or minute >= 390:
             raise ValueError("New entries require an open US trading session after 9:45 a.m. Eastern")
+        adapter = self._alpaca(mode) if broker == "alpaca" else self._ibkr(config)
+        if broker == "alpaca":
+            try:
+                clock = adapter.clock()
+                stamp = datetime.fromisoformat(clock["timestamp"].replace("Z", "+00:00"))
+                open_now = clock["is_open"] is True and stamp.tzinfo and abs(now - stamp) <= timedelta(minutes=2)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                open_now = False
+            if not open_now:
+                raise ValueError("Alpaca does not report an open US trading session with a current clock")
         histories = self._market_histories(["SPY", "QQQ"], require_current=True)
         from .data import align
         dates, bars = align(histories)
         index = len(dates) - 1
-        last_date = date.fromisoformat(dates[-1])
-        if (new_york.date() - last_date).days > 4:
-            raise ValueError("Adjusted daily history is stale; refresh research data")
-        target = DualMomentum().target(bars, index, {}, {})
+        day = now.date().isoformat()
+        if not 0 < (now.date() - date.fromisoformat(dates[-1])).days <= 4:
+            raise ValueError("A recent completed daily history is required. Refresh research data.")
+        rule = strategies[strategy_name]()
+        target = rule.target(bars, index, {}, {})
         if not target:
-            raise ValueError("Dual momentum currently targets cash; no entry is proposed")
-        symbol = next(iter(target))
-        adapter = AlpacaAdapter(paper=mode == "paper", audit=self.audit, secrets=self.broker_secrets)
-        quote_payload = adapter.latest_iex_quote(symbol)
-        quote = quote_payload.get("quote") or {}
-        bid, ask = float(quote.get("bp") or 0), float(quote.get("ap") or 0)
-        stamp = quote.get("t") or ""
+            raise ValueError("The selected rule targets cash. There is no entry proposal.")
+        symbol = max(target, key=target.get)
+        conid = None
+        if broker == "ibkr":
+            conid, exchange = adapter.contract(symbol)
+            if not adapter.trading_window(symbol, conid, exchange, now):
+                raise ValueError("IBKR does not report an open regular session for this ETF")
+            quote = adapter.executable_quote(conid)
+        else:
+            quote = adapter.latest_iex_quote(symbol).get("quote") or {}
+        bid, ask = broker_number(quote.get("bp")), broker_number(quote.get("ap"))
         try:
+            stamp = quote["t"]
             quoted_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-        except ValueError:
-            raise ValueError("The free IEX quote has no valid timestamp") from None
-        if quoted_at.tzinfo is None:
-            raise ValueError("The free IEX quote has no timezone")
-        if abs(datetime.now(timezone.utc) - quoted_at) > timedelta(minutes=5):
-            raise ValueError("IEX quote is stale; wait for a current quote")
+            if not quoted_at.tzinfo or abs(datetime.now(timezone.utc) - quoted_at) > timedelta(minutes=5):
+                raise ValueError
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise ValueError("Broker quote is missing a current timestamp. Wait for a fresh quote before proposing an order.") from None
+        if bid is None or ask is None or not 0 < bid <= ask:
+            raise ValueError("The broker did not provide an executable bid and ask")
         account = adapter.account()
+        scope = "ibkr:paper" if broker == "ibkr" else f"alpaca:{mode}"
+        equity, cash, risk_state = self._observe_broker_equity(mode, account, broker)
+        if fixed_order and fixed_order.get("account_id") not in (None, account["id"]):
+            raise ValueError("The connected account changed. Generate a new proposal.")
         positions = adapter.positions()
-        if any(position.get("symbol") in ("SPY", "QQQ") for position in positions):
-            raise ValueError("An ETF strategy position is already open; review its broker bracket before a new entry")
-        equity = float(account["equity"])
-        cash = float(account["cash"])
-        holding_values = {position["symbol"]: abs(float(position["market_value"]))
-                          for position in positions}
+        if not isinstance(positions, list):
+            raise ValueError("The broker did not provide a complete positions snapshot")
+        holding_values = {}
+        for position in positions:
+            value = broker_number(position.get("market_value"))
+            held_symbol = position.get("symbol")
+            if value is None or not held_symbol:
+                raise ValueError("A broker position is missing its ticker or value")
+            holding_values[held_symbol] = holding_values.get(held_symbol, 0) + abs(value)
+        if any(holding_values.get(ticker) for ticker in ("SPY", "QQQ")) or (
+                conid and any(str(row.get("conid")) == str(conid) for row in positions)):
+            raise ValueError("An ETF strategy position is already open. Review its exit orders at the broker.")
+        active = adapter.open_orders() if broker == "alpaca" else adapter.orders()
+        if not isinstance(active, list):
+            raise ValueError("The broker did not provide a complete order snapshot")
+        if broker == "alpaca" and active or broker == "ibkr" and any(
+            normalized_ibkr_status(row) not in {"filled", "canceled", "rejected", "expired"} for row in active):
+            raise ValueError("The broker has a working order. Review it before adding exposure.")
         portfolio = Portfolio(equity, cash, sum(holding_values.values()), holding_values)
         mid = (bid + ask) / 2
         volatility = atr(bars[symbol], index)
@@ -989,158 +1044,235 @@ class Service:
         limit = fixed_order["limit"] if fixed_order else round(mid + allowance, 2)
         stop = fixed_order["stop"] if fixed_order else round(limit - 2 * volatility, 2)
         target_price = fixed_order["target"] if fixed_order else round(limit + 2 * (limit - stop), 2)
-        day = new_york.date().isoformat()
-        floor = None
-        if mode == "live":
-            floor = equity - config["max_acceptable_loss"]
-        risk_state = self.settings.risk_state(mode, day, equity, float(account.get("last_equity", equity)), floor)
-        # Size against the worst allowed entry price, not the quote midpoint.
         intent = TradeIntent(symbol, "etf", "long", limit, volatility, stop, limit, bid, ask,
                              int(mean(bar.volume for bar in bars[symbol][index-19:index+1])),
                              minutes_after_open=minute)
         decision = assess(intent, portfolio, RiskConfig(**config["risk"]), risk_state, day)
-        self.settings.save_risk_state(mode, risk_state)
+        self.settings.save_risk_state("paper" if scope == "alpaca:paper" else mode if broker == "alpaca" else scope,
+                                      risk_state)
         self.settings.log("risk_decision", "Approved" if decision.allowed else "; ".join(decision.reasons),
-                          {"symbol": symbol, "mode": mode, "units": decision.units})
+                          {"symbol": symbol, "mode": mode, "broker": broker, "units": decision.units})
         if not decision.allowed:
-            raise ValueError("Risk engine blocked entry: " + "; ".join(decision.reasons))
+            raise ValueError("Risk engine blocked entry. " + "; ".join(decision.reasons))
         if mode == "live":
-            from math import floor as floor_units
+            from math import floor as whole_units
             allocation = config["live_capital"]
+            available_loss = equity - (risk_state.absolute_loss_floor or equity)
             units = min(decision.units,
-                        floor_units(allocation * config["risk"]["max_position"] / limit),
-                        floor_units(allocation * config["risk"]["risk_per_trade"] / (limit - stop)))
+                        whole_units(allocation * config["risk"]["max_position"] / limit),
+                        whole_units(allocation * config["risk"]["risk_per_trade"] / (limit - stop)),
+                        whole_units(available_loss / (limit - stop)))
             if units < 1:
-                raise ValueError("Configured live capital does not permit one share within risk limits")
+                raise ValueError("Configured live capital or remaining loss budget does not permit one share")
             decision = type(decision)(True, units, (), units * (limit - stop),
-                                      decision.sizing_reason + "; capped by configured live capital")
-        momentum = bars[symbol][index].close / bars[symbol][index - 252].close - 1
-        peer = "QQQ" if symbol == "SPY" else "SPY"
-        peer_momentum = bars[peer][index].close / bars[peer][index - 252].close - 1
-        explanation = (
-            f"The rule chose {symbol} because its 252-session adjusted return was {momentum:.1%}, "
-            f"versus {peer_momentum:.1%} for {peer}, and the stronger return was positive. "
-            f"The risk engine allowed {decision.units} whole shares with a two-ATR stop, "
-            "subject to the cash and position limits. "
-            "This is a proposal based on historical momentum and a current quote, not a profit forecast.")
-        return adapter, config, {"symbol": symbol, "mode": mode, "units": decision.units,
-                                 "limit": limit, "stop": stop, "target": target_price,
-                                 "risk_dollars": decision.risk_dollars,
-                                 "sizing": decision.sizing_reason,
-                                 "signal_date": dates[-1], "quote_time": stamp, "mid_price": mid,
-                                 "strategy": "dual_momentum",
-                                 "reason": "Positive 252-session momentum; strongest of SPY and QQQ",
+                                      decision.sizing_reason + ". Capped by your live capital and remaining loss budget.")
+        if strategy_name == "dual_momentum":
+            momentum = bars[symbol][index].close / bars[symbol][index - 252].close - 1
+            peer = "QQQ" if symbol == "SPY" else "SPY"
+            peer_momentum = bars[peer][index].close / bars[peer][index - 252].close - 1
+            reason = f"{symbol} had positive 252-session momentum of {momentum:.1%}, compared with {peer} at {peer_momentum:.1%}."
+        else:
+            reason = f"{symbol} closed above its previous 120-session closing high."
+        explanation = f"{reason} The risk engine allowed {decision.units} shares with a stop based on recent price swings."
+        return adapter, config, {"symbol": symbol, "mode": mode, "broker": broker, "account_id": account["id"],
+                                 "conid": conid, "units": decision.units, "limit": limit, "stop": stop,
+                                 "target": target_price, "risk_dollars": decision.risk_dollars,
+                                 "sizing": decision.sizing_reason, "signal_date": dates[-1], "quote_time": stamp,
+                                 "mid_price": mid, "strategy": strategy_name, "reason": reason,
                                  "explanation": explanation}, decision
 
-    def propose_alpaca_order(self):
+    def propose_alpaca_order(self, strategy="dual_momentum"):
+        return self.propose_order(strategy, broker="alpaca")
+
+    def propose_order(self, strategy="dual_momentum", *, broker=None):
+        if not isinstance(strategy, str):
+            raise ValueError("Choose an ETF strategy")
         with self.lock:
-            mode = self.settings.get()["mode"]
-            adapter, config, proposal, decision = self._alpaca_entry_context(mode)
+            config = self.settings.get()
+            mode, selected = config["mode"], config["broker"]
+            broker = broker or selected
+            if broker == "fidelity":
+                raise ValueError("Fidelity is manual. Use Show manual Fidelity signal.")
             if self.settings.has_unresolved_order(None, mode):
-                raise ValueError("An earlier entry order is unresolved; reconcile it before using more risk budget")
+                raise ValueError("An earlier entry order is unresolved. Discard an unsent proposal or sync the broker first.")
+            if broker == "alpaca" and strategy == "dual_momentum":
+                _, config, proposal, _ = self._alpaca_entry_context(mode)
+            else:
+                _, config, proposal, _ = self._entry_context(broker, mode, None, strategy)
             now = datetime.now(timezone.utc)
             proposal_id = "growthdesk-" + uuid4().hex
             self.settings.put_proposal(proposal_id, now.isoformat(),
                                        (now + timedelta(minutes=10)).isoformat(), mode, proposal)
-            if config["paper_approval" if mode == "paper" else "live_approval"]["etfs"] == "auto":
-                return self.approve_alpaca_order(proposal_id, auto=True)
+            if broker == "alpaca" and config[f"{mode}_approval"]["etfs"] == "auto":
+                return self.approve_order(proposal_id, auto=True)
             return {"id": proposal_id, "status": "pending manual approval", "proposal": proposal}
 
-    def approve_alpaca_order(self, proposal_id: str, *, auto: bool = False):
+    def approve_alpaca_order(self, proposal_id: str, *, auto=False):
+        return self.approve_order(proposal_id, auto=auto)
+
+    def approve_order(self, proposal_id: str, *, auto=False):
         with self.lock:
             proposal = self.settings.claim_proposal(proposal_id)
             mode = proposal["mode"]
+            broker = proposal.get("broker", "alpaca")
+            strategy = proposal["strategy"]
             try:
-                adapter, config, fresh, decision = self._alpaca_entry_context(mode, fixed_order=proposal)
-                if fresh["symbol"] != proposal["symbol"] or fresh["signal_date"] != proposal["signal_date"]:
-                    raise ValueError("The signal changed; proposal blocked")
+                if broker == "alpaca" and strategy == "dual_momentum":
+                    adapter, config, fresh, decision = self._alpaca_entry_context(mode, fixed_order=proposal)
+                else:
+                    adapter, config, fresh, decision = self._entry_context(broker, mode, proposal, strategy)
+                if (fresh["symbol"] != proposal["symbol"] or fresh["signal_date"] != proposal["signal_date"] or
+                    fresh.get("conid") != proposal.get("conid")):
+                    raise ValueError("The signal changed. Generate a new proposal.")
                 if abs(fresh["mid_price"] / proposal["mid_price"] - 1) > 0.0025:
-                    raise ValueError("Quote moved more than 0.25%; generate a new proposal")
-                units = min(proposal["units"], decision.units)
-                if units < 1:
-                    raise ValueError("Risk budget no longer permits an entry")
-                result = adapter.submit_long_bracket(
-                    symbol=proposal["symbol"], units=units, limit=proposal["limit"],
-                    stop=proposal["stop"], target=proposal["target"], client_id=proposal_id,
-                    risk=decision, approved=not auto, gate=self.settings.evidence(config),
-                    auto=auto, trade_type="etfs")
+                    raise ValueError("Quote moved more than 0.25%. Generate a new proposal.")
+                if decision.units < proposal["units"]:
+                    raise ValueError("The risk budget changed. Generate a new proposal to review the new size.")
+                if auto and (broker != "alpaca" or config[f"{mode}_approval"]["etfs"] != "auto"):
+                    raise ValueError("This order requires manual approval")
+                order = {key: proposal[key] for key in ("symbol", "units", "limit", "stop", "target")}
+                if broker == "ibkr":
+                    result = adapter.submit_bracket(**order, conid=proposal["conid"], client_id=proposal_id,
+                                                    risk=decision, approved=not auto)
+                else:
+                    result = adapter.submit_long_bracket(**order, client_id=proposal_id, risk=decision,
+                                                         approved=not auto, gate=self.settings.evidence(config),
+                                                         auto=auto, trade_type="etfs")
                 self.settings.finish_proposal(proposal_id, "submitted",
-                                              {"broker_id": result.get("id"), "message": "Broker accepted order",
-                                               "approval": "auto" if auto else "manual"})
+                                              {"broker_id": result.get("id"), "leg_ids": result.get("leg_ids"),
+                                               "message": "Broker accepted order", "approval": "auto" if auto else "manual"})
                 return {"id": proposal_id, "status": "submitted", "broker_order_id": result.get("id")}
-            except Exception as error:
-                status = "unknown" if isinstance(error, BrokerError) else "blocked"
+            except (ValueError, BrokerError) as error:
+                status = "unknown" if isinstance(error, OrderUncertain) else "rejected" if isinstance(error, OrderRejected) else "blocked"
                 self.settings.finish_proposal(proposal_id, status, {"message": str(error)})
                 raise
+            except Exception:
+                self.settings.finish_proposal(proposal_id, "unknown", {"message": "Unexpected submission response. Check the broker before trying again."})
+                raise
+
+    def _observe_broker_equity(self, mode: str, account: dict, broker="alpaca"):
+        config = self.settings.get()
+        equity, cash = broker_number(account.get("equity")), broker_number(account.get("cash"))
+        if equity is None or cash is None:
+            raise ValueError("The broker did not supply a valid equity and cash snapshot")
+        scope = f"{broker}:{mode}"
+        self.settings.bind_account(scope, account.get("id"))
+        day = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+        risk_key = "ibkr:paper" if broker == "ibkr" else mode
+        previous = broker_number(account.get("last_equity"))
+        previous = previous if previous is not None and previous > 0 else equity
+        floor = equity - config["max_acceptable_loss"] if mode == "live" and config["max_acceptable_loss"] else None
+        state = self.settings.risk_state(risk_key, day, equity, previous, floor)
+        was_halted, blocked_today = state.halted, state.blocked_today
+        state.observe(day, equity, RiskConfig(**config["risk"]))
+        self.settings.save_risk_state(risk_key, state)
+        if state.blocked_today and not blocked_today:
+            self.settings.log("daily_loss_halt", "Daily loss cap reached", {"broker": broker, "mode": mode, "date": day})
+        if mode == "live" and ((state.halted and not was_halted) or (state.blocked_today and not blocked_today)):
+            self.settings.record_risk_breach(day, "etfs", state.halt_reason or "Daily loss cap reached")
+        return equity, cash, state
+
+    def _reconcile_orders(self, adapter, mode: str, broker: str, orders: list[dict]) -> None:
+        proposals = {row["id"]: row for row in self.settings.proposals() if row["mode"] == mode and
+                     row["proposal"].get("broker", "alpaca") == broker}
+        if broker == "ibkr":
+            by_broker_id = {str((row["response"] or {}).get("broker_id")): key for key, row in proposals.items()
+                            if (row["response"] or {}).get("broker_id")}
+        for order in orders:
+            if broker == "alpaca":
+                client_id, status = order.get("client_order_id"), order.get("status")
+                broker_id, filled_at = order.get("id"), order.get("filled_at")
+                filled = broker_number(order.get("filled_qty")) or 0
+                price = broker_number(order.get("filled_avg_price"))
+            else:
+                broker_id = str(order.get("orderId", ""))
+                client_id = order.get("order_ref") or by_broker_id.get(broker_id)
+                status = normalized_ibkr_status(order)
+                filled = broker_number(order.get("filledQuantity")) or 0
+                price = broker_number(order.get("avgPrice"))
+                filled_at = None
+            if client_id not in proposals:
+                continue
+            if broker == "alpaca" and status == "filled" and filled > 0 and broker_id and filled_at:
+                day = datetime.fromisoformat(filled_at.replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+                if mode == "paper":
+                    self.settings.record_forward_fill(broker_id, day, "etfs", client_id=client_id)
+                else:
+                    self.settings.record_live_manual_fill(client_id, day, "etfs")
+            self.settings.resolve_broker_order(client_id, status, filled, price)
+
+    def sync_ibkr_paper(self):
+        with self.lock:
+            adapter = self._ibkr(self.settings.get())
+            equity, _, state = self._observe_broker_equity("paper", adapter.account(), "ibkr")
+            self._reconcile_orders(adapter, "paper", "ibkr", adapter.orders())
+            return {"equity": equity, "risk": self.settings.halt_status(), "daily_halt": state.blocked_today,
+                    "forward_gate": self.settings.gate_status(),
+                    "mark_message": "IBKR paper account and orders synced. The live gate uses Alpaca paper evidence."}
 
     def sync_alpaca_paper(self):
-        adapter = AlpacaAdapter(paper=True, audit=self.audit, secrets=self.broker_secrets)
-        account = adapter.account()
-        orders = adapter.orders()
-        histories = self._market_histories(["SPY"], refresh=True)
-        latest = histories["SPY"][-1]
-        equity = float(account["equity"])
-        local_now = datetime.now(ZoneInfo("America/New_York"))
-        latest_day = date.fromisoformat(latest.date)
-        age = (local_now.date() - latest_day).days
-        mark_ready = (0 <= age <= 4 and
-                      (age > 0 or (local_now.hour * 60 + local_now.minute) >= 16 * 60 + 15))
-        mark_equity = (equity if age == 0 else float(account.get("last_equity", equity)))
         with self.lock:
-            self._observe_broker_equity("paper", account)
-            if mark_ready:
-                self.settings.record_forward_mark(latest.date, mark_equity, latest.close)
-            for order in orders:
-                if (order.get("client_order_id", "").startswith("growthdesk-") and
-                    order.get("status") == "filled"):
-                    self.settings.record_forward_fill(order["id"],
-                                                      order.get("filled_at", latest.date)[:10], "etfs",
-                                                      client_id=order["client_order_id"])
-                if order.get("client_order_id", "").startswith("growthdesk-"):
-                    self.settings.resolve_broker_order(order["client_order_id"], order.get("status", ""))
-        return {"equity": equity, "paper_date": latest.date, "mark_recorded": mark_ready,
-                "mark_message": ("Recorded completed-session paper equity" if mark_ready else
-                                 "No completed fresh SPY session is available for a forward mark yet"),
-                "forward_gate": self.settings.gate_status(), "risk": self.settings.halt_status()}
+            adapter = self._alpaca("paper")
+            account = adapter.account()
+            equity, _, state = self._observe_broker_equity("paper", account)
+            self._reconcile_orders(adapter, "paper", "alpaca", adapter.orders())
+            now = datetime.now(ZoneInfo("America/New_York"))
+            day = now.date().isoformat()
+            latest = None
+            message = "Paper account synced. Completed-session equity is saved after the market closes."
+            if self.settings.forward_summary().get("date") != day and now.weekday() < 5:
+                session = next((item for item in adapter.calendar(day, day) if item.get("date") == day), None)
+                if session:
+                    end = datetime.fromisoformat(day + "T" + session["close"]).replace(tzinfo=now.tzinfo)
+                    if end + timedelta(minutes=15) <= now:
+                        histories = self._market_histories(["SPY", "QQQ"], refresh=True)
+                        if all(histories[symbol][-1].date == day for symbol in ("SPY", "QQQ")):
+                            self.settings.record_forward_mark(day, equity, histories["SPY"][-1].close,
+                                                              histories["QQQ"][-1].close)
+                            latest, message = day, "Recorded today's completed-session paper equity"
+                        else:
+                            message = "Account synced. Today's SPY and QQQ closes are not available yet."
+            return {"equity": equity, "paper_date": latest, "mark_recorded": bool(latest), "mark_message": message,
+                    "daily_halt": state.blocked_today, "forward_gate": self.settings.gate_status(),
+                    "risk": self.settings.halt_status()}
 
-    def _observe_broker_equity(self, mode: str, account: dict) -> None:
-        config = self.settings.get()
-        equity = float(account["equity"])
-        previous_close = float(account.get("last_equity", equity))
-        day = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
-        floor = equity - config["max_acceptable_loss"] if mode == "live" and config["max_acceptable_loss"] else None
-        state = self.settings.risk_state(mode, day, equity, previous_close, floor)
-        was_halted, was_blocked = state.halted, state.blocked_today
-        state.observe(day, equity, RiskConfig(**config["risk"]))
-        self.settings.save_risk_state(mode, state)
-        if mode == "live" and ((state.halted and not was_halted) or
-                               (state.blocked_today and not was_blocked)):
-            self.settings.record_risk_breach(day, "etfs", state.halt_reason or "Daily loss cap reached")
+    def sync_paper(self):
+        if self.settings.get()["broker"] == "ibkr":
+            return self.sync_ibkr_paper()
+        if self.settings.get()["broker"] == "fidelity":
+            raise ValueError("Choose Alpaca or IBKR in Brokers to sync a paper account")
+        return self.sync_alpaca_paper()
 
     def sync_alpaca_live(self):
-        adapter = AlpacaAdapter(paper=False, audit=self.audit, secrets=self.broker_secrets)
-        account = adapter.account()
-        orders = adapter.orders()
         with self.lock:
-            self._observe_broker_equity("live", account)
-            for order in orders:
-                client_id = order.get("client_order_id", "")
-                if not client_id.startswith("growthdesk-"):
-                    continue
-                if order.get("status") == "filled":
-                    self.settings.record_live_manual_fill(client_id,
-                                                          order.get("filled_at", "")[:10], "etfs")
-                self.settings.resolve_broker_order(client_id, order.get("status", ""))
-        return {"equity": float(account["equity"]), "risk": self.settings.halt_status(),
-                "forward_gate": self.settings.gate_status()}
+            adapter = self._alpaca("live")
+            equity, _, state = self._observe_broker_equity("live", adapter.account())
+            self._reconcile_orders(adapter, "live", "alpaca", adapter.orders())
+            return {"equity": equity, "daily_halt": state.blocked_today,
+                    "risk": self.settings.halt_status(), "forward_gate": self.settings.gate_status()}
 
     def resume_after_review(self, acknowledged: bool):
         if not acknowledged:
             raise ValueError("Review the broker account before re-enabling entries")
-        mode = self.settings.get()["mode"]
-        account = AlpacaAdapter(paper=mode == "paper", audit=self.audit,
-                                secrets=self.broker_secrets).account()
-        return self.settings.review_and_resume(mode, float(account["equity"]), acknowledged)
+        with self.lock:
+            config = self.settings.get()
+            mode, broker = config["mode"], config["broker"]
+            if broker == "fidelity":
+                raise ValueError("Switch to the paper or live account that caused the halt")
+            adapter = self._ibkr(config) if broker == "ibkr" else self._alpaca(mode)
+            equity, _, _ = self._observe_broker_equity(mode, adapter.account(), broker)
+            return self.settings.review_and_resume("ibkr:paper" if broker == "ibkr" else mode, equity, acknowledged)
+
+
+def normalized_ibkr_status(row):
+    status = str(row.get("status", "")).replace(" ", "").lower()
+    if status in ("filled", "rejected", "expired"):
+        return status
+    if status in ("cancelled", "canceled", "apicancelled"):
+        return "canceled"
+    if (broker_number(row.get("filledQuantity")) or 0) > 0:
+        return "partially_filled"
+    return "submitted"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1149,10 +1281,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         header = self.headers.get("Authorization", "")
-        return compare_digest(header, "Bearer " + self.token)
+        return compare_digest(header.encode(), ("Bearer " + self.token).encode())
 
     def _send(self, status: int, payload, content_type="application/json"):
-        body = (json.dumps(payload, allow_nan=False).encode() if content_type == "application/json"
+        body = (json.dumps(payload, allow_nan=False, default=json_timestamp).encode() if content_type == "application/json"
                 else payload.encode())
         self.send_response(status)
         self.send_header("Content-Type", content_type + "; charset=utf-8")
@@ -1173,6 +1305,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/settings": self.service.settings.get,
                     "/gate": self.service.settings.gate_status,
                     "/monitor/summary": self.service.settings.forward_summary,
+                    "/monitor/status": self.service.monitor.snapshot,
                     "/risk/status": self.service.settings.halt_status,
                     "/research": self.service.research,
                     "/paper": self.service.paper_summary,
@@ -1221,17 +1354,27 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(413, {"error": "Request is too large"})
                 return
             body = json.loads(self.rfile.read(size)) if size else {}
+            if not isinstance(body, dict):
+                raise ValueError("The local request needs a JSON object")
             if path == "/settings":
-                applied, reason, config = self.service.settings.update(body.get("path", ""), body.get("value"))
+                with self.service.lock:
+                    key = body.get("path", "")
+                    if not isinstance(key, str):
+                        raise ValueError("Choose a valid setting")
+                    applied, reason, config = self.service.settings.update(key, body.get("value"))
+                if applied and key == "monitor_enabled" and config["monitor_enabled"]:
+                    self.service.monitor.wake.set()
                 self._send(200 if applied else 409,
                            {"applied": applied, "reason": reason, "settings": config,
                             "gate": self.service.settings.gate_status()})
             elif path == "/research/refresh":
                 self._send(200, self.service.refresh_research())
             elif path == "/paper/replay":
-                self._send(200, self.service.replay(body.get("confirm_reset") is True))
+                self._send(200, self.service.replay(body.get("confirm_reset") is True, body.get("strategy", "dual_momentum")))
             elif path == "/paper/sync":
-                self._send(200, self.service.sync_alpaca_paper())
+                self._send(200, self.service.sync_paper())
+            elif path == "/monitor/check":
+                self._send(200, self.service.monitor.check())
             elif path == "/broker/keys":
                 self._send(200, self.service.load_broker_secrets(body.get("values")))
             elif path == "/broker/check-paper":
@@ -1273,9 +1416,11 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/risk/review-resume":
                 self._send(200, self.service.resume_after_review(body.get("acknowledged") is True))
             elif path == "/orders/propose":
-                self._send(200, self.service.propose_alpaca_order())
+                self._send(200, self.service.propose_order(body.get("strategy", "dual_momentum")))
             elif path == "/orders/approve":
-                self._send(200, self.service.approve_alpaca_order(body.get("id", "")))
+                self._send(200, self.service.approve_order(body.get("id", "")))
+            elif path == "/orders/discard":
+                self._send(200, self.service.settings.discard_proposal(body.get("id", "")))
             elif path == "/fidelity/connect":
                 self._send(200, {"url": FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).connection_url()})
             else:
@@ -1303,20 +1448,68 @@ def main():
     parser.add_argument("--data-dir", type=Path, default=app_data_dir())
     parser.add_argument("--report-dir", type=Path, default=Path(__file__).parents[1] / "reports")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--ready-file", type=Path)
+    parser.add_argument("--advisor-data-dir", type=Path)
+    parser.add_argument("--parent-pid", type=int)
     args = parser.parse_args()
     token = os.environ.get("GROWTHDESK_LOCAL_TOKEN", "")
     if len(token) < 32:
         raise SystemExit("A long local client token is required")
-    service = Service(args.data_dir, args.report_dir, Path(__file__).parents[1] / "tests")
-    handler = type("GrowthDeskHandler", (Handler,), {"service": service, "token": token})
-    # Requests are serialized so the SQLite-backed stores cannot interleave writes.
-    server = HTTPServer(("127.0.0.1", args.port), handler)
-    try:
-        print(f"GrowthDesk service on 127.0.0.1:{args.port}", flush=True)
-        server.serve_forever()
-    finally:
-        server.server_close()
-        service.close()
+    if args.parent_pid and args.parent_pid != os.getppid():
+        raise SystemExit("The native launcher is no longer running")
+    os.umask(0o077)
+    args.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (args.data_dir / "service.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Another GrowthDesk window owns these files. Quit that copy and click Retry.") from None
+        advisor, service, server = None, None, None
+        try:
+            upgrade = stop_legacy(args.data_dir, args.advisor_data_dir) if args.ready_file else ""
+            service = Service(args.data_dir, args.report_dir, Path(__file__).parents[1] / "tests")
+            handler = type("GrowthDeskHandler", (Handler,), {"service": service, "token": token})
+            server = HTTPServer(("127.0.0.1", args.port), handler)
+            if args.advisor_data_dir:
+                from .embedded import EmbeddedAdvisor
+                advisor = EmbeddedAdvisor(args.advisor_data_dir, token)
+            if args.ready_file:
+                ready = {"port": server.server_port, "advisor_port": advisor.port if advisor else None,
+                         "version": service.status()["version"], "upgrade": upgrade}
+                temporary = args.ready_file.with_suffix(".tmp")
+                temporary.write_text(json.dumps(ready))
+                temporary.replace(args.ready_file)
+            stopped = Event()
+
+            def watch_launcher():
+                while not stopped.wait(1):
+                    if os.getppid() != args.parent_pid:
+                        server.shutdown()
+                        return
+
+            if args.parent_pid:
+                Thread(target=watch_launcher, daemon=True).start()
+            signal.signal(signal.SIGTERM, lambda *_: Thread(target=server.shutdown, daemon=True).start())
+            try:
+                print(f"GrowthDesk service on 127.0.0.1:{server.server_port}", flush=True)
+                server.serve_forever()
+            finally:
+                stopped.set()
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from None
+        finally:
+            if advisor:
+                advisor.close()
+            if server:
+                server.server_close()
+            if service:
+                service.close()
+
+
+def json_timestamp(value):
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    raise TypeError("Unsupported value in local API result")
 
 
 if __name__ == "__main__":

@@ -50,15 +50,27 @@ def trailing_distribution_yield(events: dict, price: str, today: date) -> str | 
     return str((sum(amounts, Decimal(0)) / Decimal(price) * 100).quantize(Decimal("0.01"))) if amounts else None
 
 
+async def yahoo_chart(client: httpx.AsyncClient, ticker: str) -> dict:
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        try:
+            async with asyncio.timeout(5):
+                response = await client.get(f"https://{host}/v8/finance/chart/{ticker}",
+                                            params={"range": "1y", "interval": "1d", "events": "div"},
+                                            headers={"User-Agent": "Mozilla/5.0"})
+                response.raise_for_status()
+                result = response.json()["chart"]["result"][0]
+                if result["meta"].get("symbol", "").replace("-", ".") == ticker.replace("-", "."):
+                    return result
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            continue
+    raise MarketDataError("Yahoo did not supply a quote on either chart endpoint")
+
+
 async def yahoo_distribution(client: httpx.AsyncClient, ticker: str, price: str) -> str | None:
     try:
-        response = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
-                                    params={"range": "1y", "interval": "1d", "events": "div"},
-                                    headers={"User-Agent": "Mozilla/5.0"})
-        response.raise_for_status()
-        result = response.json()["chart"]["result"][0]
+        result = await yahoo_chart(client, ticker)
         return trailing_distribution_yield(result.get("events") or {}, price, date.today())
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+    except MarketDataError:
         return None
 
 
@@ -95,12 +107,11 @@ class NasdaqProvider:
         return None
 
     async def fetch(self, ticker: str) -> dict:
-        async with httpx.AsyncClient(timeout=9, headers=self.headers, follow_redirects=False) as client:
-            info = await self._get(client, ticker, "info", "stocks")
-            asset_class = "stocks"
-            if not info:
-                info = await self._get(client, ticker, "info", "etf")
-                asset_class = "etf"
+        async with httpx.AsyncClient(timeout=4, headers=self.headers, follow_redirects=False) as client:
+            stock, etf = await asyncio.gather(self._get(client, ticker, "info", "stocks"),
+                                              self._get(client, ticker, "info", "etf"))
+            info = stock or etf
+            asset_class = "stocks" if stock else "etf"
             if not info:
                 raise MarketDataError("No quote was available from Nasdaq for this ticker")
             summary, historical, dividends = await asyncio.gather(
@@ -117,7 +128,7 @@ class NasdaqProvider:
             raise MarketDataError("Nasdaq returned no usable share price")
         distribution_yield = None
         if asset_class == "etf":
-            async with httpx.AsyncClient(timeout=9, follow_redirects=False) as dividend_client:
+            async with httpx.AsyncClient(timeout=4, follow_redirects=False) as dividend_client:
                 distribution_yield = await yahoo_distribution(dividend_client, ticker, price)
         details = (summary or {}).get("summaryData") or {}
         pe = next((number(item.get("value")) for item in (dividends or {}).get("dividendHeaderValues") or []
@@ -162,12 +173,9 @@ class YahooProvider:
 
     async def fetch(self, ticker: str) -> dict:
         try:
-            async with httpx.AsyncClient(timeout=9, headers={"User-Agent": "Mozilla/5.0"},
+            async with httpx.AsyncClient(timeout=4, headers={"User-Agent": "Mozilla/5.0"},
                                          follow_redirects=False) as client:
-                response = await client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
-                                            params={"range": "1y", "interval": "1d", "events": "div"})
-                response.raise_for_status()
-                result = response.json()["chart"]["result"][0]
+                result = await yahoo_chart(client, ticker.replace(".", "-"))
             meta = result["meta"]
             if meta.get("currency") != "USD":
                 raise ValueError("Price currency is not USD")
@@ -180,19 +188,21 @@ class YahooProvider:
             bars = [{"date": datetime.fromtimestamp(ts, timezone.utc).date().isoformat(),
                      "close": number(close)} for ts, close in zip(result["timestamp"], closes)
                     if number(close) is not None and Decimal(number(close)) > 0]
+            quote_time = datetime.fromtimestamp(meta["regularMarketTime"], timezone.utc)
+            quote_date = quote_time.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+            previous = [bar["close"] for bar in bars if bar["date"] < quote_date]
             return {"ticker": ticker, "provider": self.name, "price": price,
                     "asset_type": "etf" if meta.get("instrumentType") == "ETF" else
                     "stock" if meta.get("instrumentType") == "EQUITY" else "unknown",
-                    "as_of": datetime.fromtimestamp(meta["regularMarketTime"], timezone.utc).isoformat()
-                    if meta.get("regularMarketTime") else None,
+                    "as_of": quote_time.isoformat(),
                     "is_real_time": False,
-                    "previous_close": number(meta.get("regularMarketPreviousClose") or meta.get("previousClose")),
+                    "previous_close": previous[-1] if previous else None,
                     "sector": None, "market_cap": None, "dividend_yield_pct": None,
                     "distribution_yield_ttm_pct": distribution_yield,
                     "distribution_source": "Yahoo Finance dividend events" if distribution_yield else None,
                     "annual_dividend": None, "analyst_target": None, "earnings_date": None,
                     "headlines": [], "bars": bars}
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OverflowError) as error:
             raise MarketDataError("Yahoo price history was unavailable for this ticker") from error
 
 
@@ -207,18 +217,25 @@ class NasdaqWithYahooFallback:
         self.fallback = fallback or YahooProvider()
 
     async def fetch(self, ticker: str) -> dict:
-        try:
-            quote = await self.primary.fetch(ticker)
-            if quote.get("as_of"):
-                return quote
-        except Exception:
-            pass  # The alternate source gets one chance; raw provider errors stay private.
-        try:
-            quote = await self.fallback.fetch(ticker)
-            quote["fallback_reason"] = "Nasdaq was unavailable; Yahoo daily data was used."
+        async def checked(provider):
+            async with asyncio.timeout(12):
+                quote = await provider.fetch(ticker)
+            if quote.get("ticker") != ticker or Decimal(quote.get("price") or "0") <= 0:
+                raise MarketDataError("Source returned an incomplete quote")
+            stamp = datetime.fromisoformat(quote["as_of"])
+            if not stamp.tzinfo or not -timedelta(minutes=2) <= datetime.now(timezone.utc) - stamp <= timedelta(days=7):
+                raise MarketDataError("Source returned a stale quote")
             return quote
-        except Exception as error:
-            raise MarketDataError("Nasdaq and Yahoo were unavailable for this ticker. Check your connection and retry.") from error
+
+        try:
+            return await checked(self.primary)
+        except (MarketDataError, httpx.HTTPError, KeyError, ValueError, TypeError, InvalidOperation, TimeoutError):
+            pass
+        try:
+            quote = await checked(self.fallback)
+            return {**quote, "fallback_reason": "Nasdaq was unavailable; Yahoo daily data was used."}
+        except (MarketDataError, httpx.HTTPError, KeyError, ValueError, TypeError, InvalidOperation, TimeoutError) as error:
+            raise MarketDataError("Nasdaq and Yahoo were unavailable for this ticker. Check market source availability and retry.") from error
 
 
 def make_provider(name: str) -> MarketProvider:

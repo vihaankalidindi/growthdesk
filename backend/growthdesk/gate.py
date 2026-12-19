@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping
+from math import isfinite
 
 TRADE_TYPES = ("stocks", "etfs", "options", "short_stock")
 
@@ -33,17 +33,18 @@ def live_gate(evidence: GateEvidence) -> list[str]:
         reasons.append(f"Need 60 distinct forward paper days; have {evidence.forward_paper_days}.")
     if evidence.forward_paper_trades < 50:
         reasons.append(f"Need 50 forward paper trades; have {evidence.forward_paper_trades}.")
-    performance_ok = (evidence.paper_sharpe is not None and evidence.paper_sharpe > 0.5 and
-                      evidence.paper_max_drawdown is not None and evidence.paper_max_drawdown < 0.10 and
-                      evidence.paper_return is not None and evidence.spy_return is not None and
+    figures = (evidence.paper_sharpe, evidence.paper_max_drawdown, evidence.paper_return, evidence.spy_return)
+    performance_ok = (all(value is not None and isfinite(value) for value in figures) and
+                      evidence.paper_sharpe > 0.5 and 0 <= evidence.paper_max_drawdown < 0.10 and
                       evidence.paper_return > evidence.spy_return)
     if not performance_ok and not (evidence.performance_override and evidence.paper_report_seen):
         reasons.append("Paper performance must beat the gate or you must explicitly override after reading its full report.")
     if not evidence.risk_tests_passed:
         reasons.append("Risk engine tests have not passed.")
-    if evidence.live_capital is None or evidence.live_capital <= 0:
+    if evidence.live_capital is None or not isfinite(evidence.live_capital) or evidence.live_capital <= 0:
         reasons.append("Set live capital in the app.")
-    if (evidence.max_acceptable_loss is None or evidence.max_acceptable_loss <= 0 or
+    if (evidence.max_acceptable_loss is None or not isfinite(evidence.max_acceptable_loss) or
+        evidence.max_acceptable_loss <= 0 or
         evidence.live_capital is None or evidence.max_acceptable_loss > evidence.live_capital):
         reasons.append("Set a valid maximum acceptable live loss in the app.")
     if not evidence.warning_read:

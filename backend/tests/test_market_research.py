@@ -1,5 +1,5 @@
 """Provider timestamps, portfolio consent, and non-executable action reviews."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -126,7 +126,7 @@ class MarketResearchTests(unittest.TestCase):
                 service.stock_comparison = {"watchlist": ["SCHD"],
                                             "risk_first_ranking": ["SCHD"],
                                             "options": {"SCHD": {"loss_frequency": 0.4}},
-                                            "paths": 500, "as_of": "2026-12-01"}
+                                            "paths": 500, "as_of": date.today().isoformat()}
                 quick = service.assess_quick_view(30, "SCHD")
                 self.assertEqual(quick["historical_evidence"]["positive_path_percent"], 60.0)
                 self.assertIn("not a probability", quick["historical_evidence"]["label"])

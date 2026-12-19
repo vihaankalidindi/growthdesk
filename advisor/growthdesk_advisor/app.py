@@ -188,7 +188,8 @@ def parse_csv(value: str) -> list[dict]:
 def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = None,
                provider: MarketProvider | None = None, market_provider: str = "nasdaq",
                advisor_model: LocalModel | None = None, ollama_port: int = 11434,
-               notifier: Notifier | None = None, background_scheduler: bool = False) -> FastAPI:
+               notifier: Notifier | None = None, background_scheduler: bool = False,
+               local_token: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(active_app: FastAPI):
         scheduler = None
@@ -225,6 +226,8 @@ def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = 
     async def local_host_only(request: Request, call_next):
         if request.url.hostname not in hosts:
             return JSONResponse({"detail": "GrowthDesk is available on localhost only"}, status_code=400)
+        if local_token is not None and not compare_digest(request.cookies.get("growthdesk_advisor", ""), local_token):
+            return JSONResponse({"detail": "Open Portfolio Advisor inside GrowthDesk"}, status_code=401)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -279,7 +282,7 @@ def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = 
                              "Sector check incomplete" if not result["sector_complete"] else
                              "Prices delayed" if result["delayed_tickers"] else "Within saved limits")
         return {"app_name": "GrowthDesk", "phase": 5,
-                "build_id": "advisor-1.0.0-alpha.1-market3", "profile": profile,
+                "build_id": "growthdesk-advisor-1.0.0", "profile": profile,
                 "holdings": holdings, "portfolio_meta": portfolio_meta,
                 "summary": summary, "analysis": result,
                 "advisor_settings": settings, "advisor": advisor, "advisor_status": advisor_status,

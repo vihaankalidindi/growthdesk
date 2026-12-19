@@ -4,13 +4,20 @@ from __future__ import annotations
 import socket
 import ssl
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, build_opener, urlopen
 
 
-def open_https(request, *, timeout: int):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def open_https(request, *, timeout: int, redirects: bool = True):
     """Use the system trust store, with a bundled CA fallback for packaged Python."""
     try:
-        return urlopen(request, timeout=timeout)
+        if redirects:
+            return urlopen(request, timeout=timeout)
+        return build_opener(NoRedirect()).open(request, timeout=timeout)
     except URLError as error:
         if not isinstance(error.reason, ssl.SSLCertVerificationError):
             raise
@@ -19,7 +26,9 @@ def open_https(request, *, timeout: int):
         except ImportError:
             raise error from None
         context = ssl.create_default_context(cafile=certifi.where())
-        return urlopen(request, timeout=timeout, context=context)
+        if redirects:
+            return urlopen(request, timeout=timeout, context=context)
+        return build_opener(NoRedirect(), HTTPSHandler(context=context)).open(request, timeout=timeout)
 
 
 def connection_problem(error: Exception) -> str:

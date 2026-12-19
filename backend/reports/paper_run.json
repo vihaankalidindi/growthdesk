@@ -1,27 +1,28 @@
 {
   "start": "2015-01-02",
-  "end": "2026-11-25",
-  "ending_equity": 114586.77024154837,
-  "total_return": 0.14586770241548375,
-  "cagr": 0.01153421600601634,
-  "sharpe": 0.5815815284039889,
-  "sortino": 0.7830623524481856,
-  "max_drawdown": 0.031353416008959245,
-  "win_rate": 0.46875,
-  "profit_factor": 3.223101096827068,
-  "average_holding_sessions": 127.53125,
-  "fills": 60,
+  "end": "2026-12-18",
+  "ending_equity": 106593.6835228729,
+  "total_return": 0.06593683522872906,
+  "cagr": 0.005363810605856223,
+  "sharpe": 0.48535488620202477,
+  "sortino": 0.6615748281392378,
+  "max_drawdown": 0.018377228774085208,
+  "win_rate": 0.4827586206896552,
+  "profit_factor": 1.426849710644792,
+  "average_holding_sessions": 17.42528735632184,
+  "fills": 171,
   "halted": false,
   "benchmark": {
     "SPY": {
-      "ending_equity": 430769.16899187036,
-      "return": 3.3076916899187037
+      "ending_equity": 438619.79743736837,
+      "return": 3.386197974373684
     },
     "QQQ": {
-      "ending_equity": 680400.4865283765,
-      "return": 5.804004865283765
+      "ending_equity": 727593.7591815852,
+      "return": 6.275937591815851
     }
   },
   "underperformed_spy": true,
-  "model": "Adjusted prices include dividends. No queue position, latency, deep-book fill, price improvement, or market impact is modeled. Ten percent of eligible orders fill partially by seeded random draw. Paper profit does not prove this will make money live."
+  "model": "Adjusted prices incorporate dividend returns without separate cash credits. The model uses daily bars, spread and ATR slippage, and estimated sell fees. It assumes no price improvement or market impact. There is no queue position, latency, opening-window, or deep-book model. Ten percent of eligible orders of at least two shares fill partially by seeded random draw. Paper profit does not prove this will make money live.",
+  "strategy": "dual_momentum"
 }

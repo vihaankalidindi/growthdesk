@@ -24,8 +24,8 @@ fi
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
 version="$(cat "$project_dir/VERSION")"
-if [[ ! "$version" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then
-    echo "VERSION must use the alpha format 0.<milestone>.<patch>." >&2
+if [[ ! "$version" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]; then
+    echo "VERSION must be a release version such as 1.0.0." >&2
     exit 1
 fi
 python_bin=""
@@ -70,6 +70,11 @@ make_icon_size 1024 icon_512x512@2x.png
 iconutil -c icns -o "$app_dir/Contents/Resources/AppIcon.icns" "$iconset"
 printf '%s\n' "$python_bin" > "$app_dir/Contents/Resources/python-path.txt"
 cp -R "$project_dir/backend" "$app_dir/Contents/Resources/backend"
+if [[ -z "${GROWTHDESK_SERVICE_DIR:-}" ]]; then
+    mkdir -p "$app_dir/Contents/Resources/advisor"
+    cp -R "$project_dir/advisor/growthdesk_advisor" "$app_dir/Contents/Resources/advisor/"
+    cp "$project_dir/Assets/AppIcon.png" "$app_dir/Contents/Resources/advisor/growthdesk_advisor/app-icon.png"
+fi
 cp -R "$project_dir/docs" "$app_dir/Contents/Resources/docs"
 if [[ -n "${GROWTHDESK_SERVICE_DIR:-}" ]]; then
     if [[ ! -x "$GROWTHDESK_SERVICE_DIR/GrowthDeskService" ]]; then
@@ -95,6 +100,7 @@ cat > "$app_dir/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>LSMultipleInstancesProhibited</key><true/>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>
 </plist>

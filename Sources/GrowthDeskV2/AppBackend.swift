@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import SwiftUI
+import UserNotifications
 
 final class AppBackend: ObservableObject {
     @Published var status: [String: Any] = [:]
@@ -51,63 +53,225 @@ final class AppBackend: ObservableObject {
     @Published var busy = false
     @Published var connected = false
 
-    private let token = UUID().uuidString + UUID().uuidString
+    @Published private(set) var startupFailed = false
+    @Published private(set) var advisorURL: URL?
+    @Published var monitoring: [String: Any] = [:]
+
+    let localToken = UUID().uuidString + UUID().uuidString
     private var process: Process?
-    private let base = URL(string: "http://127.0.0.1:8765")!
+    private var base: URL?
+    private var monitorTask: Task<Void, Never>?
+    private var startupDirectory: URL?
+    private var supportDirectory: URL?
+    private let smokePath = ProcessInfo.processInfo.environment["GROWTHDESK_MAC_SMOKE_DIR"]
+    var isSmokeTest: Bool { smokePath != nil }
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [:]
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration, delegate: LocalSessionDelegate(), delegateQueue: nil)
+    }()
 
     @MainActor
     func start() {
         guard process == nil else { return }
+        startupFailed = false
+        connected = false
+        base = nil
+        advisorURL = nil
+        message = "Starting local service…"
         let manager = FileManager.default
         let sourceBackend = bundledBackend()
-        let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("GrowthDesk", isDirectory: true)
+        let userSupport = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let baseDirectory = smokePath.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? userSupport
+        let support = baseDirectory.appendingPathComponent("GrowthDesk", isDirectory: true)
+        let advisor = baseDirectory.appendingPathComponent("GrowthDeskAdvisor", isDirectory: true)
         let reportDir = support.appendingPathComponent("reports", isDirectory: true)
         do {
-            try manager.createDirectory(at: support, withIntermediateDirectories: true)
+            try manager.createDirectory(at: support, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            supportDirectory = support
             if !manager.fileExists(atPath: reportDir.path) {
                 try manager.copyItem(at: sourceBackend.appendingPathComponent("reports"), to: reportDir)
             }
+            let launchDir = manager.temporaryDirectory.appendingPathComponent("GrowthDesk-" + UUID().uuidString)
+            try manager.createDirectory(at: launchDir, withIntermediateDirectories: false,
+                                        attributes: [.posixPermissions: 0o700])
+            startupDirectory = launchDir
+            let ready = launchDir.appendingPathComponent("ready.json")
+            let errors = launchDir.appendingPathComponent("service.log")
+            guard manager.createFile(atPath: errors.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw BackendProblem("Could not create the local startup log")
+            }
+            let output = try FileHandle(forWritingTo: errors)
             let child = Process()
-            let bundledService = Bundle.main.resourceURL?
-                .appendingPathComponent("Service/GrowthDeskService")
-            let hasBundledService = bundledService.map { manager.isExecutableFile(atPath: $0.path) } ?? false
-            if let bundledService, hasBundledService {
+            let bundledService = Bundle.main.resourceURL?.appendingPathComponent("Service/GrowthDeskService")
+            let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+            let bundled = bundledService.map { manager.isExecutableFile(atPath: $0.path) } ?? false
+            var args = ["--port", "0", "--data-dir", support.path, "--report-dir", reportDir.path,
+                        "--advisor-data-dir", advisor.path, "--ready-file", ready.path,
+                        "--parent-pid", String(ProcessInfo.processInfo.processIdentifier)]
+            var environment = ProcessInfo.processInfo.environment
+            if let bundledService, bundled {
                 child.executableURL = bundledService
-                child.arguments = ["--data-dir", support.path, "--report-dir", reportDir.path]
             } else {
                 guard let python = findPython() else {
-                    throw BackendProblem("Python 3.11 or newer was not found. Install it and reopen GrowthDesk.")
+                    throw BackendProblem("The service is missing. Install GrowthDesk from the Mac package, or set up the source environment in the README.")
                 }
                 child.executableURL = URL(fileURLWithPath: python)
-                child.arguments = ["-m", "growthdesk.server", "--data-dir", support.path,
-                                   "--report-dir", reportDir.path]
+                args.insert(contentsOf: ["-m", "growthdesk.server"], at: 0)
+                let advisorSource = sourceBackend.deletingLastPathComponent().appendingPathComponent("advisor")
+                environment["PYTHONPATH"] = sourceBackend.path + ":" + advisorSource.path
             }
-            var environment = ProcessInfo.processInfo.environment
-            if !hasBundledService {
-                environment["PYTHONPATH"] = sourceBackend.path
-            }
-            environment["GROWTHDESK_LOCAL_TOKEN"] = token
+            child.arguments = args
+            environment["GROWTHDESK_LOCAL_TOKEN"] = localToken
             child.environment = environment
+            child.standardOutput = output
+            child.standardError = output
             try child.run()
+            try? output.close()
             process = child
-            Task { @MainActor in
-                for _ in 0..<30 {
-                    do {
-                        try await refresh()
-                        do { try await syncKeychainSecrets() }
-                        catch { brokerNotice = error.localizedDescription }
-                        message = "Local service connected"
-                        return
-                    } catch {
-                        try? await Task.sleep(nanoseconds: 250_000_000)
-                    }
+            child.terminationHandler = { [weak self, weak child] _ in
+                Task { @MainActor in
+                    guard let self, self.process === child else { return }
+                    self.process = nil
+                    self.connected = false
+                    self.startupFailed = true
+                    self.monitorTask?.cancel()
+                    self.message = self.launchProblem(errors)
                 }
-                message = "Could not start the local trading service. Reopen GrowthDesk or review the build log."
+            }
+            Task { @MainActor in
+                for _ in 0..<120 {
+                    if process !== child || !child.isRunning { return }
+                    if let data = try? Data(contentsOf: ready),
+                       let hello = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                       let port = hello["port"] as? Int, let advisorPort = hello["advisor_port"] as? Int {
+                        guard text(hello, "version") == appVersion else {
+                            stop()
+                            startupFailed = true
+                            message = "The app and bundled service have different versions. Reinstall GrowthDesk."
+                            return
+                        }
+                        base = URL(string: "http://127.0.0.1:\(port)")
+                        advisorURL = URL(string: "http://127.0.0.1:\(advisorPort)/")
+                        do {
+                            try await refresh()
+                            if !isSmokeTest {
+                                do { try await syncKeychainSecrets() }
+                                catch { brokerNotice = error.localizedDescription }
+                            }
+                            message = text(hello, "upgrade", fallback: "").isEmpty
+                                ? "GrowthDesk \(appVersion) · ready" : text(hello, "upgrade")
+                            if isSmokeTest {
+                                try data.write(to: baseDirectory.appendingPathComponent("ready.json"), options: .atomic)
+                            } else {
+                                startMonitoringUI()
+                            }
+                            return
+                        } catch {
+                            message = "Opening the dashboard. \(error.localizedDescription)"
+                        }
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                stop()
+                startupFailed = true
+                message = "The local service did not become ready. Click Retry to start it again."
             }
         } catch {
-            message = "Could not start local service. \(error.localizedDescription)"
+            startupFailed = true
+            message = "Could not start GrowthDesk. \(error.localizedDescription)"
         }
+    }
+
+    private func launchProblem(_ log: URL) -> String {
+        let contents = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        for prefix in ["An older GrowthDesk service", "Another GrowthDesk window", "Portfolio Advisor service"] {
+            if let line = contents.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) {
+                return String(line)
+            }
+        }
+        return "GrowthDesk's local service stopped. Click Retry. If it repeats, reopen GrowthDesk from Applications."
+    }
+
+    @MainActor
+    func stop() {
+        monitorTask?.cancel()
+        let child = process
+        process = nil
+        if child?.isRunning == true { child?.terminate() }
+        if let startupDirectory {
+            try? FileManager.default.removeItem(at: startupDirectory)
+            self.startupDirectory = nil
+        }
+        connected = false
+    }
+
+    @MainActor
+    private func startMonitoringUI() {
+        monitorTask?.cancel()
+        monitorTask = Task { @MainActor [weak self] in
+            var known: Int?
+            while !Task.isCancelled {
+                if let self {
+                    do {
+                        let snapshot = try await self.request("/monitor/status")
+                        self.monitoring = snapshot
+                        let events = snapshot["events"] as? [[String: Any]] ?? []
+                        if let known, flag(snapshot, "enabled") {
+                            for event in events.reversed() where (event["id"] as? Int ?? 0) > known {
+                                let content = UNMutableNotificationContent()
+                                content.title = text(event, "title")
+                                content.body = "Open GrowthDesk and check Monitoring for details."
+                                try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
+                                    identifier: "growthdesk-" + String(event["id"] as? Int ?? 0), content: content, trigger: nil))
+                            }
+                        }
+                        known = max(known ?? 0, events.first?["id"] as? Int ?? 0)
+                        self.riskStatus = try await self.request("/risk/status")
+                        self.gate = try await self.request("/gate")
+                        self.orders = try await self.orderList()
+                        self.forwardSummary = try await self.request("/monitor/summary")
+                    } catch {
+                        self.monitoring["message"] = "Could not read monitoring status. \(error.localizedDescription)"
+                    }
+                }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    @MainActor
+    func setMonitorEnabled(_ enabled: Bool) async {
+        await update("monitor_enabled", enabled)
+        if enabled && flag(settings, "monitor_enabled") {
+            let allowed = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) ?? false
+            if !allowed { message = "Monitoring is on. Review alerts in the app or allow notifications in System Settings." }
+        }
+    }
+
+    @MainActor
+    func checkMonitoring() async {
+        await perform {
+            monitoring = try await request("/monitor/check", method: "POST", body: [:])
+            riskStatus = try await request("/risk/status")
+            message = text(monitoring, "message")
+        }
+    }
+
+    @MainActor
+    func saveGatewayCertificate(_ url: URL) {
+        do {
+            guard let supportDirectory else { throw BackendProblem("Open GrowthDesk first") }
+            let pem = try Data(contentsOf: url)
+            guard pem.count <= 64_000, let contents = String(data: pem, encoding: .utf8),
+                  contents.contains("-----BEGIN CERTIFICATE-----"), !contents.contains("PRIVATE KEY-----") else {
+                throw BackendProblem("Choose the public PEM certificate exported from your local Gateway.")
+            }
+            try pem.write(to: supportDirectory.appendingPathComponent("ibkr-gateway.pem"), options: .atomic)
+            message = "IBKR Gateway certificate saved. Test the local paper connection from Positions."
+        } catch { message = error.localizedDescription }
     }
 
     private func bundledBackend() -> URL {
@@ -184,10 +348,10 @@ final class AppBackend: ObservableObject {
     }
 
     @MainActor
-    func runPaper(confirmReset: Bool) async {
+    func runPaper(confirmReset: Bool, strategy: String) async {
         await perform {
             paper = try await request("/paper/replay", method: "POST",
-                                      body: ["confirm_reset": confirmReset])
+                                      body: ["confirm_reset": confirmReset, "strategy": strategy])
             paperDetail = try await request("/paper/detail")
             message = flag(paper, "same_data_as_previous")
                 ? "Replay completed. The same historical dates produced the same result."
@@ -215,7 +379,8 @@ final class AppBackend: ObservableObject {
             riskStatus = object(result, "risk")
             forwardSummary = try await request("/monitor/summary")
             forwardReport = [:]
-            message = text(result, "mark_message") + " · \(text(result, "paper_date"))"
+            orders = try await orderList()
+            message = text(result, "mark_message")
         }
     }
 
@@ -250,14 +415,14 @@ final class AppBackend: ObservableObject {
     }
 
     @MainActor
-    func proposeOrder() async {
+    func proposeOrder(strategy: String) async {
         busy = true
         orderNoticeIsError = false
         orderNotice = "Checking the trading window, market data, broker account, and risk limits…"
         defer { busy = false }
         do {
             try await syncKeychainSecrets()
-            let result = try await request("/orders/propose", method: "POST", body: [:])
+            let result = try await request("/orders/propose", method: "POST", body: ["strategy": strategy])
             orders = try await orderList()
             orderNotice = text(result, "status", fallback: "Order proposal prepared")
             message = orderNotice
@@ -287,6 +452,15 @@ final class AppBackend: ObservableObject {
             orderNoticeIsError = true
             orderNotice = error.localizedDescription
             message = orderNotice
+        }
+    }
+
+    @MainActor
+    func discardOrder(_ id: String) async {
+        await perform {
+            _ = try await request("/orders/discard", method: "POST", body: ["id": id])
+            orders = try await orderList()
+            message = "Unsent proposal discarded"
         }
     }
 
@@ -708,15 +882,16 @@ final class AppBackend: ObservableObject {
 
     @MainActor
     private func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        guard let base else { throw BackendProblem("GrowthDesk is still connecting to its local service") }
         var request = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
         request.timeoutInterval = 120
         request.httpMethod = method
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + localToken, forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse,
               let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw BackendProblem("Local service sent an unreadable response")
@@ -729,9 +904,10 @@ final class AppBackend: ObservableObject {
 
     @MainActor
     func exportCSV(_ path: String) async throws -> String {
+        guard let base else { throw BackendProblem("GrowthDesk is still connecting to its local service") }
         var request = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        request.setValue("Bearer " + localToken, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               let text = String(data: data, encoding: .utf8) else {
             throw BackendProblem("Could not export the local audit")
@@ -739,7 +915,17 @@ final class AppBackend: ObservableObject {
         return text
     }
 
-    deinit { process?.terminate() }
+    deinit {
+        if process?.isRunning == true { process?.terminate() }
+    }
+}
+
+private final class LocalSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
 }
 
 struct BackendProblem: LocalizedError {
@@ -752,10 +938,16 @@ func object(_ value: [String: Any], _ key: String) -> [String: Any] { value[key]
 func text(_ value: [String: Any], _ key: String, fallback: String = "—") -> String {
     value[key] as? String ?? fallback
 }
-func number(_ value: [String: Any], _ key: String) -> Double? { (value[key] as? NSNumber)?.doubleValue }
+func number(_ value: [String: Any], _ key: String) -> Double? {
+    let amount = (value[key] as? NSNumber)?.doubleValue ?? (value[key] as? String).flatMap(Double.init)
+    return amount.map { $0.isFinite } == true ? amount : nil
+}
 func flag(_ value: [String: Any], _ key: String) -> Bool { (value[key] as? Bool) ?? false }
 func dollars(_ value: Double?) -> String {
     value?.formatted(.currency(code: "USD").precision(.fractionLength(0))) ?? "—"
+}
+func sharePrice(_ value: Double?, currency: String = "USD") -> String {
+    value?.formatted(.currency(code: currency).precision(.fractionLength(2))) ?? "—"
 }
 func percent(_ value: Double?) -> String { value?.formatted(.percent.precision(.fractionLength(1))) ?? "—" }
 func metricNumber(_ value: Double?, digits: Int = 2) -> String {

@@ -8,7 +8,7 @@ class RiskTests(unittest.TestCase):
         self.config = RiskConfig()
         self.state = RiskState(100_000, "2026-11-27", 100_000)
         self.portfolio = Portfolio(100_000, 100_000, 0)
-        self.intent = TradeIntent("SPY", "etf", "long", 100, 2, 96, 100.2,
+        self.intent = TradeIntent("SPY", "etf", "long", 100, 2, 96, 100,
                                   99.99, 100.01, 2_000_000)
 
     def check_block(self, intent=None, portfolio=None, config=None, state=None, match=""):
@@ -22,6 +22,9 @@ class RiskTests(unittest.TestCase):
         decision = assess(self.intent, self.portfolio, config, self.state, "2026-11-27")
         self.assertEqual(decision.units, 250)
         self.assertEqual(decision.risk_dollars, 1000)
+        worse = assess(replace(self.intent, limit=100.2), self.portfolio, config, self.state, "2026-11-27")
+        self.assertEqual(worse.units, 238)
+        self.assertLessEqual(worse.risk_dollars, 1000)
         self.assertRaises(ValueError, replace(self.config, risk_per_trade=0.02).validate)
         self.check_block(intent=replace(self.intent, stop=99), match="1.5–2.5 ATR")
         self.check_block(intent=replace(self.intent, stop=101), match="stop below")

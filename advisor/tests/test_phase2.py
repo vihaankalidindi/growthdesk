@@ -173,7 +173,8 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
             name = "yahoo"
 
             async def fetch(self, ticker):
-                return {**quote(ticker, "120"), "provider": "yahoo", "is_real_time": False}
+                return {**quote(ticker, "120", as_of=datetime.now(timezone.utc)),
+                        "provider": "yahoo", "is_real_time": False}
 
         provider = NasdaqWithYahooFallback(BrokenNasdaq(), YahooBackup())
         self.app.state.provider = provider

@@ -3,18 +3,16 @@ name: Build GrowthDesk for Mac
 on:
   push:
     branches: [main]
-    paths:
-      - 'backend/**'
-      - 'Sources/**'
-      - 'Scripts/**'
-      - 'Assets/**'
-      - 'Package.swift'
-      - 'VERSION'
+    paths: ['backend/**', 'advisor/**', 'Sources/**', 'Assets/**', 'Scripts/**', 'docs/**', 'Package.swift', 'VERSION', '.github/workflows/macos.yml']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: growthdesk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos:
@@ -25,27 +23,56 @@ jobs:
         with:
           python-version: '3.12'
           architecture: arm64
-      - name: Install free packaging tools
-        run: python3 -m pip install 'pyinstaller==6.22.3' 'snaptrade-python-sdk==13.4.12' certifi
-      - name: Build self-contained Apple Silicon app
+      - name: Install packaging tools and app dependencies
+        run: python3 -m pip install -r advisor/requirements.txt 'pyinstaller==6.22.3' 'snaptrade-python-sdk==13.4.12' certifi
+      - name: Test native service
+        run: PYTHONPATH=backend python3 -m unittest discover -s backend/tests -q
+      - name: Test Portfolio Advisor
+        run: PYTHONPATH=advisor python3 -m unittest discover -s advisor/tests -q
+      - name: Build, sign, package and launch-check the Apple Silicon app
         run: bash Scripts/build-release-macos.sh
-      - name: Upload Mac installers
+      - name: Verify source and create checksums
+        run: |
+          python3 Scripts/package-source.py
+          version="$(cat VERSION)"
+          unzip -tq "dist/growthdesk-$version.zip"
+          python3 Scripts/check-release-text.py dist/GrowthDesk.app
+          cd dist
+          shasum -a 256 GrowthDesk-Apple-Silicon.pkg GrowthDesk-Apple-Silicon.zip "growthdesk-$version.zip" > SHA256SUMS.txt
+          shasum -c SHA256SUMS.txt
+      - name: Save verified installers
         uses: actions/upload-artifact@v4
         with:
           name: GrowthDesk-Apple-Silicon
           path: |
             dist/GrowthDesk-Apple-Silicon.pkg
             dist/GrowthDesk-Apple-Silicon.zip
+            dist/growthdesk-*.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
-      - name: Publish download on GitHub Releases
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GrowthDesk-Apple-Silicon
+          path: dist
+      - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(cat VERSION)"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is already published. Increase VERSION for a subsequent release."
+            exit 0
+          fi
           gh release create "v$version" \
-            dist/GrowthDesk-Apple-Silicon.pkg \
-            dist/GrowthDesk-Apple-Silicon.zip \
-            --target "$GITHUB_SHA" \
-            --title "GrowthDesk $version Alpha for Apple Silicon" \
-            --notes "Paper-first alpha. Local AI and Guide now lead the sidebar. The app includes a step-by-step Fidelity read-only connection guide, saves Local AI model and data choices across tabs and launches, and sends selected sections to installed local Ollama when Ask is clicked without a separate preview dialog. Orders shows a read-only rule status and saved proposals on entry. Paper trading explains why its fixed SPY/QQQ historical replay repeats and how the separate Alpaca forward paper account changes. Strategies explains the five candidates in plain language with detailed scores collapsed. The public headline list replaces three SEC/BLS feeds with working Yahoo Finance, MarketWatch, and Nasdaq market feeds. Only the tested long SPY/QQQ dual-momentum rule can create Alpaca paper proposals; a stock strategy has not passed unbiased validation. Fidelity orders remain manual; GrowthDesk never places them. Download the PKG installer, then Control-click and choose Open if macOS asks. Python and Xcode are not needed on the Mac. The installer is not Apple notarized. Live trading stays locked until the forward-paper gate passes. Historical paper underperformed SPY."
+            dist/GrowthDesk-Apple-Silicon.pkg dist/GrowthDesk-Apple-Silicon.zip \
+            "dist/growthdesk-$version.zip" dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "GrowthDesk $version" --latest \
+            --notes-file docs/RELEASE_NOTES.md

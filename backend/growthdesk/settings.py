@@ -27,6 +27,7 @@ def defaults() -> dict:
     return {
         "mode": "paper", "broker": "alpaca", "direction": "long_only",
         "ibkr_paper_account_id": None,
+        "monitor_enabled": False, "live_etfs_enabled": False,
         "assets": {"stocks": True, "etfs": True, "options": False},
         "strategies": {name: name == "dual_momentum" for name in ALL_STRATEGIES},
         "paper_approval": {kind: "manual" for kind in TRADE_TYPES},
@@ -100,15 +101,33 @@ class SettingsStore:
                     id TEXT PRIMARY KEY, created_at TEXT NOT NULL, note TEXT NOT NULL,
                     sections_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS broker_accounts (
+                    scope TEXT PRIMARY KEY, account_id TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS monitor_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE,
+                    recorded_at TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL
+                );
             """)
             self.db.execute("INSERT OR IGNORE INTO configuration VALUES (1,?)", (json.dumps(defaults()),))
+            if "qqq_close" not in {row[1] for row in self.db.execute("PRAGMA table_info(forward_marks)")}:
+                self.db.execute("ALTER TABLE forward_marks ADD COLUMN qqq_close REAL")
+            if "scope" not in {row[1] for row in self.db.execute("PRAGMA table_info(global_halt)")}:
+                self.db.execute("ALTER TABLE global_halt ADD COLUMN scope TEXT")
 
     def close(self):
         self.db.close()
 
     def get(self) -> dict:
         with self.lock:
-            config = json.loads(self.db.execute("SELECT value_json FROM configuration WHERE id=1").fetchone()[0])
+            saved = json.loads(self.db.execute("SELECT value_json FROM configuration WHERE id=1").fetchone()[0])
+            config = defaults()
+            for key, value in config.items():
+                if isinstance(value, dict):
+                    value.update({name: saved[key][name] for name in value
+                                  if isinstance(saved.get(key), dict) and name in saved[key]})
+                elif key in saved:
+                    config[key] = saved[key]
             config["ai_sources"] = [source_id for source_id in config.get("ai_sources", [])
                                     if source_id in SOURCE_BY_ID]
             config.setdefault("ai_auto_refresh", True)
@@ -201,6 +220,18 @@ class SettingsStore:
                             (datetime.now(timezone.utc).isoformat(), kind, reason,
                              json.dumps(payload, allow_nan=False)))
 
+    def monitor_event(self, key: str, title: str, message: str) -> None:
+        with self.lock, self.db:
+            inserted = self.db.execute("INSERT OR IGNORE INTO monitor_events (event_key,recorded_at,title,message) VALUES (?,?,?,?)",
+                                       (key, datetime.now(timezone.utc).isoformat(), title, message)).rowcount
+            if inserted:
+                self.log("monitor_alert", title, {"message": message})
+
+    def monitor_events(self) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT id,recorded_at,title,message FROM monitor_events ORDER BY id DESC LIMIT 30").fetchall()
+        return [{"id": row[0], "at": row[1], "title": row[2], "message": row[3]} for row in rows]
+
     def evidence(self, config: dict | None = None) -> GateEvidence:
         config = config or self.get()
         marks = self.db.execute("SELECT date,equity,spy_close FROM forward_marks ORDER BY date").fetchall()
@@ -249,7 +280,7 @@ class SettingsStore:
 
     def forward_summary(self) -> dict:
         with self.lock:
-            marks = self.db.execute("SELECT date,equity,spy_close FROM forward_marks ORDER BY date").fetchall()
+            marks = self.db.execute("SELECT date,equity,spy_close,qqq_close FROM forward_marks ORDER BY date").fetchall()
             if not marks:
                 return {"message": "No forward Alpaca paper marks yet. Sync the paper account."}
             latest = marks[-1]
@@ -262,12 +293,13 @@ class SettingsStore:
                     "week_start": start_day,
                     "week_return": latest[1] / week_start[1] - 1,
                     "spy_week_return": latest[2] / week_start[2] - 1,
+                    "qqq_week_return": latest[3] / week_start[3] - 1 if latest[3] and week_start[3] else None,
                     "week_fills": fills,
                     "underperformed_spy_week": latest[1] / week_start[1] < latest[2] / week_start[2]}
 
     def forward_report(self, *, mark_viewed: bool = False) -> dict:
         with self.lock:
-            marks = self.db.execute("SELECT date,equity,spy_close FROM forward_marks ORDER BY date").fetchall()
+            marks = self.db.execute("SELECT date,equity,spy_close,qqq_close FROM forward_marks ORDER BY date").fetchall()
             fills = self.db.execute("SELECT broker_order_id,fill_date,trade_type FROM forward_fills ORDER BY fill_date").fetchall()
             if mark_viewed:
                 with self.db:
@@ -276,8 +308,8 @@ class SettingsStore:
                     self.log("forward_report_view", "User opened complete forward paper report",
                              {"paper_days": len(marks), "paper_trades": len(fills)})
             gate = self.gate_status()
-            return {"marks": [{"date": day, "equity": equity, "spy_close": spy}
-                              for day, equity, spy in marks],
+            return {"marks": [{"date": day, "equity": equity, "spy_close": spy, "qqq_close": qqq}
+                              for day, equity, spy, qqq in marks],
                     "fills": [{"broker_order_id": order_id, "date": day, "trade_type": kind}
                               for order_id, day, kind in fills],
                     "metrics": gate,
@@ -290,7 +322,7 @@ class SettingsStore:
         with self.lock:
             config = self.get()
             parts = path.split(".")
-            direct = {"mode", "broker", "direction", "ibkr_paper_account_id",
+            direct = {"mode", "broker", "direction", "ibkr_paper_account_id", "monitor_enabled", "live_etfs_enabled",
                       "live_capital", "max_acceptable_loss",
                       "warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user",
                       "ai_sources", "ai_auto_refresh", "stock_watchlist",
@@ -308,7 +340,8 @@ class SettingsStore:
                 if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)
                                           or not isfinite(value) or value < 0):
                     return self._reject(path, "Enter available cash as zero or a positive amount", config)
-            elif path in ("warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user", "ai_auto_refresh", "manual_portfolio_complete"):
+            elif path in ("warning_read", "paper_report_seen", "performance_override", "live_enabled_by_user",
+                           "ai_auto_refresh", "manual_portfolio_complete", "monitor_enabled", "live_etfs_enabled"):
                 if not isinstance(value, bool):
                     return self._reject(path, "Expected on or off", config)
             elif path == "ai_sources":
@@ -330,7 +363,7 @@ class SettingsStore:
             elif path == "broker" and value not in ("alpaca", "ibkr", "fidelity"):
                 return self._reject(path, "Unknown broker", config)
             elif path == "ibkr_paper_account_id" and (not isinstance(value, str) or
-                    not value.startswith("DU") or not value[2:].isdigit()):
+                    not re.fullmatch(r"DU[0-9]{1,16}", value)):
                 return self._reject(path, "IBKR paper account must start with DU and contain digits", config)
             elif path == "direction" and value not in ("long_only", "long_short"):
                 return self._reject(path, "Choose long-only or long/short", config)
@@ -357,7 +390,7 @@ class SettingsStore:
                 return self._reject(path, "Open the latest full forward paper report first", self.get())
             if path == "performance_override" and value and not self.evidence(config).paper_report_seen:
                 return self._reject(path, "Open the latest full forward paper report first", self.get())
-            if path == "live_enabled_by_user" and value:
+            if path in ("live_enabled_by_user", "live_etfs_enabled") and value:
                 reasons = live_gate(self.evidence(config))
                 if reasons:
                     return self._reject(path, " ".join(reasons), self.get())
@@ -366,12 +399,18 @@ class SettingsStore:
                 if reasons or config["broker"] != "alpaca":
                     broker_reason = "Live execution currently requires Alpaca; Fidelity is manual only and IBKR is paper only."
                     return self._reject(path, broker_reason if config["broker"] != "alpaca" else " ".join(reasons), self.get())
+            if path == "live_approval.etfs" and value == "auto" and not config["live_etfs_enabled"]:
+                return self._reject(path, "Enable live ETFs manually before enabling ETF auto-execution", self.get())
             if path == "broker" and value != "alpaca" and config["mode"] == "live":
                 return self._reject(path, "Switch to paper mode before changing the live broker", self.get())
             if parts[0] == "live_approval" and value == "auto":
                 reasons = auto_gate(self.evidence(config), parts[1])
                 if reasons:
                     return self._reject(path, " ".join(reasons), self.get())
+            if path in ("warning_read", "live_enabled_by_user", "live_etfs_enabled") and not value:
+                config["live_approval"] = {kind: "manual" for kind in TRADE_TYPES}
+                if path != "live_etfs_enabled":
+                    config["live_etfs_enabled"] = False
             with self.db:
                 self.db.execute("UPDATE configuration SET value_json=? WHERE id=1", (json.dumps(config),))
                 self.db.execute("INSERT INTO events (recorded_at,kind,reason,payload_json) VALUES (?,?,?,?)",
@@ -383,12 +422,17 @@ class SettingsStore:
         self.log("toggle_block", reason, {"path": path})
         return False, reason, config
 
-    def record_forward_mark(self, day: str, equity: float, spy_close: float) -> None:
-        if equity <= 0 or spy_close <= 0:
+    def record_forward_mark(self, day: str, equity: float, spy_close: float,
+                            qqq_close: float | None = None) -> None:
+        if any(not isfinite(value) or value <= 0 for value in (equity, spy_close)) or (
+                qqq_close is not None and (not isfinite(qqq_close) or qqq_close <= 0)):
             raise ValueError("Invalid forward paper mark")
+        date.fromisoformat(day)
         with self.lock, self.db:
-            self.db.execute("INSERT OR REPLACE INTO forward_marks VALUES (?,?,?)", (day, equity, spy_close))
-            self.log("paper_mark", "Broker paper account synced", {"date": day, "equity": equity})
+            inserted = self.db.execute("INSERT OR IGNORE INTO forward_marks VALUES (?,?,?,?)",
+                                       (day, equity, spy_close, qqq_close)).rowcount
+            if inserted:
+                self.log("paper_mark", "Broker paper account synced", {"date": day, "equity": equity})
 
     def record_forward_fill(self, broker_order_id: str, day: str, trade_type: str,
                             client_id: str | None = None) -> None:
@@ -397,11 +441,33 @@ class SettingsStore:
         with self.lock, self.db:
             row = self.db.execute("SELECT mode,status FROM proposals WHERE id=?",
                                   (client_id or broker_order_id,)).fetchone()
-            if not row or row[0] != "paper" or row[1] not in ("submitted", "unknown", "filled"):
+            if not row or row[0] != "paper" or row[1] not in ("submitted", "unknown", "partially_filled", "filled"):
                 return
-            self.db.execute("INSERT OR IGNORE INTO forward_fills VALUES (?,?,?)",
-                            (broker_order_id, day, trade_type))
-            self.log("paper_fill", "Broker paper fill synced", {"order_id": broker_order_id, "date": day})
+            date.fromisoformat(day)
+            if self.db.execute("INSERT OR IGNORE INTO forward_fills VALUES (?,?,?)",
+                               (broker_order_id, day, trade_type)).rowcount:
+                self.log("paper_fill", "Broker paper fill synced", {"order_id": broker_order_id, "date": day})
+
+    def bind_account(self, scope: str, account_id: str) -> None:
+        """Keep observed equity and fills tied to the account that produced them."""
+        if not isinstance(account_id, str) or not account_id:
+            raise ValueError("The broker did not identify the account")
+        with self.lock, self.db:
+            row = self.db.execute("SELECT account_id FROM broker_accounts WHERE scope=?", (scope,)).fetchone()
+            if row and row[0] != account_id:
+                raise ValueError("This broker account differs from the account used for existing risk and paper records. Reconnect the original account before continuing.")
+            if row is None:
+                if scope == "alpaca:paper":
+                    marks = self.db.execute("SELECT COUNT(*) FROM forward_marks").fetchone()[0]
+                    fills = self.db.execute("SELECT COUNT(*) FROM forward_fills").fetchone()[0]
+                    if marks or fills:
+                        self.db.execute("CREATE TABLE IF NOT EXISTS prior_forward_marks AS SELECT * FROM forward_marks")
+                        self.db.execute("CREATE TABLE IF NOT EXISTS prior_forward_fills AS SELECT * FROM forward_fills")
+                        self.db.execute("DELETE FROM forward_marks")
+                        self.db.execute("DELETE FROM forward_fills")
+                        self.db.execute("DELETE FROM report_views")
+                        self.log("paper_evidence_archive", "Older evidence lacked a verified account identity", {"days": marks, "fills": fills})
+                self.db.execute("INSERT INTO broker_accounts VALUES (?,?)", (scope, account_id))
 
     def risk_state(self, mode: str, today: str, equity: float, previous_close: float,
                    absolute_floor: float | None = None) -> RiskState:
@@ -409,8 +475,11 @@ class SettingsStore:
             row = self.db.execute("SELECT value_json FROM risk_states WHERE mode=?", (mode,)).fetchone()
             if row:
                 state = RiskState(**json.loads(row[0]))
-                if mode == "live" and state.absolute_loss_floor is None:
-                    state.absolute_loss_floor = absolute_floor
+                if absolute_floor is not None:
+                    state.absolute_loss_floor = max(state.absolute_loss_floor, absolute_floor) \
+                        if state.absolute_loss_floor is not None else absolute_floor
+                if state.day != today:
+                    state.day, state.day_start_equity, state.blocked_today = today, previous_close, False
             else:
                 state = RiskState(max(equity, previous_close), today, previous_close,
                                   absolute_loss_floor=absolute_floor, last_equity=previous_close)
@@ -425,21 +494,24 @@ class SettingsStore:
                             (mode, json.dumps(asdict(state), allow_nan=False)))
             if state.halted:
                 old = self.db.execute("SELECT reason FROM global_halt WHERE id=1").fetchone()
-                self.db.execute("INSERT OR REPLACE INTO global_halt VALUES (1,?,?)",
-                                (state.halt_reason, datetime.now(timezone.utc).isoformat()))
                 if not old:
+                    self.db.execute("INSERT INTO global_halt VALUES (1,?,?,?)",
+                                    (state.halt_reason, datetime.now(timezone.utc).isoformat(), mode))
                     self.log("risk_halt", state.halt_reason, {"mode": mode})
 
     def halt_status(self) -> dict:
         with self.lock:
-            row = self.db.execute("SELECT reason,recorded_at FROM global_halt WHERE id=1").fetchone()
+            row = self.db.execute("SELECT reason,recorded_at,scope FROM global_halt WHERE id=1").fetchone()
             return {"halted": bool(row), "reason": row[0] if row else "",
-                    "since": row[1] if row else None}
+                    "since": row[1] if row else None, "scope": row[2] if row else None}
 
     def review_and_resume(self, mode: str, equity: float, acknowledged: bool) -> dict:
         with self.lock:
-            if not self.halt_status()["halted"]:
+            halt = self.halt_status()
+            if not halt["halted"]:
                 raise ValueError("There is no drawdown halt to review")
+            if halt["scope"] is not None and halt["scope"] != mode:
+                raise ValueError("Switch to the broker and mode that triggered the halt before reviewing it")
             if not acknowledged:
                 raise ValueError("Explicit review is required")
             states = self.db.execute("SELECT mode,value_json FROM risk_states").fetchall()
@@ -500,6 +572,7 @@ class SettingsStore:
             if datetime.fromisoformat(row[0]) <= datetime.now(timezone.utc):
                 with self.db:
                     self.db.execute("UPDATE proposals SET status='expired' WHERE id=?", (proposal_id,))
+                    self.log("order_expired", "Unsent proposal timed out", {"id": proposal_id})
                 raise ValueError("Proposal expired; generate a new signal")
             with self.db:
                 changed = self.db.execute("UPDATE proposals SET status='submitting' WHERE id=? AND status='pending'",
@@ -509,24 +582,47 @@ class SettingsStore:
             return json.loads(row[1])
 
     def finish_proposal(self, proposal_id: str, status: str, response: dict) -> None:
-        if status not in ("submitted", "unknown", "blocked"):
+        if status not in ("submitted", "unknown", "blocked", "rejected", "needs_confirmation"):
             raise ValueError("Invalid order status")
         with self.lock, self.db:
             self.db.execute("UPDATE proposals SET status=?,response_json=? WHERE id=? AND status='submitting'",
                             (status, json.dumps(response, allow_nan=False), proposal_id))
             self.log("order_" + status, response.get("message", status), {"id": proposal_id})
 
-    def resolve_broker_order(self, client_id: str, status: str) -> None:
-        if status not in ("filled", "canceled", "rejected", "expired"):
+    def resolve_broker_order(self, client_id: str, status: str, filled_units: float = 0,
+                             average_price: float | None = None) -> None:
+        if status not in ("partially_filled", "filled", "canceled", "rejected", "expired", "submitted"):
             return
         with self.lock, self.db:
-            self.db.execute("UPDATE proposals SET status=? WHERE id=? AND status IN ('submitted','unknown','submitting')",
-                            (status, client_id))
-            self.log("order_status", status, {"id": client_id})
+            row = self.db.execute("SELECT status,response_json FROM proposals WHERE id=?", (client_id,)).fetchone()
+            if not row or row[0] not in ("submitted", "unknown", "submitting", "partially_filled"):
+                return
+            response = json.loads(row[1]) if row[1] else {}
+            if row[0] == status and response.get("filled_units") == filled_units:
+                return
+            response.update({"filled_units": filled_units, "average_price": average_price,
+                             "message": "Broker status: " + status.replace("_", " ")})
+            self.db.execute("UPDATE proposals SET status=?,response_json=? WHERE id=?",
+                            (status, json.dumps(response, allow_nan=False), client_id))
+            self.log("order_status", response["message"], {"id": client_id, "filled_units": filled_units,
+                                                          "average_price": average_price})
+
+    def discard_proposal(self, proposal_id: str) -> dict:
+        with self.lock, self.db:
+            changed = self.db.execute("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'",
+                                      (proposal_id,)).rowcount
+            if not changed:
+                raise ValueError("Only unsent proposals can be discarded. Check any submitted order at your broker.")
+            self.log("order_discarded", "User discarded an unsent proposal", {"id": proposal_id})
+            return {"id": proposal_id, "status": "discarded"}
 
     def has_unresolved_order(self, symbol: str | None, mode: str) -> bool:
-        with self.lock:
-            rows = self.db.execute("SELECT payload_json FROM proposals WHERE mode=? AND status IN ('pending','submitting','unknown','submitted')",
+        with self.lock, self.db:
+            now = datetime.now(timezone.utc).isoformat()
+            expired = self.db.execute("UPDATE proposals SET status='expired' WHERE status='pending' AND expires_at<=?", (now,)).rowcount
+            if expired:
+                self.log("order_expired", "Unsent proposals timed out", {"count": expired})
+            rows = self.db.execute("SELECT payload_json FROM proposals WHERE mode=? AND status IN ('pending','submitting','unknown','submitted','partially_filled')",
                                    (mode,)).fetchall()
         return bool(rows) if symbol is None else any(json.loads(row[0]).get("symbol") == symbol for row in rows)
 

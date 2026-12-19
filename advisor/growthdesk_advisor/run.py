@@ -23,7 +23,7 @@ def _advisor_running(url: str) -> bool:
         with urlopen(f"{url}/api/state", timeout=1) as response:
             state = json.load(response)
         return (state.get("app_name") == "GrowthDesk" and state.get("phase") == 5
-                and state.get("build_id") == "advisor-1.0.0-alpha.1-market3")
+                and state.get("build_id") == "growthdesk-advisor-1.0.0")
     except (OSError, ValueError, TypeError):
         return False
 

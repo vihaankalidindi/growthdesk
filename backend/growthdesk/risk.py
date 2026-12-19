@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
 from math import floor, isfinite
 
 
@@ -26,14 +25,23 @@ class RiskConfig:
     open_window_enabled: bool = False
 
     def validate(self):
+        for key, default in vars(RiskConfig()).items():
+            value = getattr(self, key)
+            if isinstance(default, bool):
+                if not isinstance(value, bool):
+                    raise ValueError(f"{key} must be on or off")
+            elif isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+                raise ValueError(f"{key} must be a finite number")
         fractions = (self.risk_per_trade, self.daily_loss_limit, self.drawdown_limit,
                      self.max_position, self.max_options_allocation, self.max_net_short)
         if any(not isfinite(value) or value <= 0 or value > 1 for value in fractions):
             raise ValueError("Risk fractions must be between zero and one")
         if self.risk_per_trade > 0.01 or self.daily_loss_limit > 0.02:
             raise ValueError("Risk per trade and daily loss caps cannot exceed hard system limits")
-        if self.max_open_positions < 1 or self.max_open_positions > 50:
+        if not isinstance(self.max_open_positions, int) or not 1 <= self.max_open_positions <= 50:
             raise ValueError("Invalid open-position limit")
+        if self.max_net_short > 0.20:
+            raise ValueError("Net short exposure cannot exceed 20%")
         if self.max_leverage < 1 or self.max_leverage > 2:
             raise ValueError("Leverage cannot exceed 2x")
         if self.max_spread_bps <= 0 or self.min_average_volume <= 0:
@@ -73,11 +81,11 @@ class RiskState:
     def review_and_resume(self, equity: float, acknowledged: bool) -> None:
         if not acknowledged or equity <= 0 or not isfinite(equity):
             raise ValueError("Explicit review and a valid equity mark are required")
+        if self.absolute_loss_floor is not None and equity <= self.absolute_loss_floor:
+            raise ValueError("Equity is still at or below the configured live loss floor")
         self.halted = False
         self.halt_reason = ""
         self.peak_equity = equity
-        self.day_start_equity = equity
-        self.blocked_today = False
         self.last_equity = equity
 
 
@@ -145,12 +153,14 @@ def assess(intent: TradeIntent, portfolio: Portfolio, config: RiskConfig,
         reasons.append("Shorts disabled")
     if intent.order_type not in ("limit", "stop_limit"):
         reasons.append("Limit or stop-limit order required")
-    numbers = (intent.price, intent.atr, intent.stop, intent.limit, intent.bid, intent.ask,
-               portfolio.equity, portfolio.cash, portfolio.gross_exposure)
-    if any(not isfinite(value) for value in numbers) or min(intent.price, intent.atr, intent.stop,
-                                                             intent.limit, intent.bid, intent.ask) <= 0:
-        reasons.append("Invalid price, ATR, stop, or quote")
-    if intent.average_daily_volume < config.min_average_volume or intent.ask <= intent.bid:
+    prices = (intent.price, intent.atr, intent.stop, intent.limit, intent.bid, intent.ask)
+    exposures = (portfolio.gross_exposure, portfolio.options_allocation, portfolio.net_short)
+    if (any(not isfinite(value) or value <= 0 for value in prices) or
+        any(not isfinite(value) or value < 0 for value in exposures) or
+        not isfinite(portfolio.cash) or any(not isfinite(value) for value in portfolio.position_values.values())):
+        return RiskDecision(False, 0, tuple(reasons + ["Invalid price, ATR, stop, quote, or account exposure"]))
+    if (not isfinite(intent.average_daily_volume) or intent.average_daily_volume < config.min_average_volume
+        or intent.ask < intent.bid):
         reasons.append("Insufficient liquidity or invalid quote")
     elif (intent.ask - intent.bid) / ((intent.ask + intent.bid) / 2) * 10_000 > config.max_spread_bps:
         reasons.append("Bid-ask spread too wide")
@@ -160,11 +170,12 @@ def assess(intent: TradeIntent, portfolio: Portfolio, config: RiskConfig,
         reasons.append("Earnings-day entry blocked")
     if intent.symbol not in portfolio.position_values and len(portfolio.position_values) >= config.max_open_positions:
         reasons.append("Open-position limit reached")
-    if intent.direction == "long" and intent.stop >= intent.price:
+    entry = max(intent.price, intent.limit) if intent.direction == "long" else min(intent.price, intent.limit)
+    if intent.direction == "long" and intent.stop >= min(intent.price, intent.limit):
         reasons.append("Long position requires a stop below entry")
-    if intent.direction == "short" and intent.stop <= intent.price:
+    if intent.direction == "short" and intent.stop <= max(intent.price, intent.limit):
         reasons.append("Short position requires a stop above entry")
-    distance = abs(intent.price - intent.stop)
+    distance = abs(entry - intent.stop)
     if intent.atr > 0 and not (1.5 <= distance / intent.atr <= 2.5):
         reasons.append("Stop must be 1.5–2.5 ATR from entry")
     if intent.asset_type == "option":
@@ -183,14 +194,15 @@ def assess(intent: TradeIntent, portfolio: Portfolio, config: RiskConfig,
     units = floor(budget / per_unit_risk)
     position_capacity = max(0, portfolio.equity * config.max_position -
                             abs(portfolio.position_values.get(intent.symbol, 0)))
-    units = min(units, floor(position_capacity / intent.price))
+    unit_exposure = max(intent.price, intent.limit)
+    units = min(units, floor(position_capacity / unit_exposure))
     if intent.asset_type == "option":
         option_capacity = max(0, portfolio.equity * config.max_options_allocation - portfolio.options_allocation)
         units = min(units, floor(option_capacity / intent.option_max_loss),
                     floor(portfolio.cash / intent.option_max_loss))
     elif intent.direction == "short":
         short_capacity = max(0, portfolio.equity * config.max_net_short - portfolio.net_short)
-        units = min(units, floor(short_capacity / intent.price))
+        units = min(units, floor(short_capacity / unit_exposure))
     elif not (config.leverage_enabled and intent.asset_type == "etf"):
         units = min(units, floor(max(0, portfolio.cash) / intent.limit))
     if config.leverage_enabled and intent.asset_type != "etf":
@@ -198,8 +210,9 @@ def assess(intent: TradeIntent, portfolio: Portfolio, config: RiskConfig,
         gross_limit = portfolio.equity
     else:
         gross_limit = portfolio.equity * (config.max_leverage if config.leverage_enabled else 1)
-    units = min(units, floor(max(0, gross_limit - portfolio.gross_exposure) / intent.price))
+    units = min(units, floor(max(0, gross_limit - portfolio.gross_exposure) / unit_exposure))
     if units < 1:
         return RiskDecision(False, 0, ("Risk, cash, exposure, or allocation budget permits no whole unit",))
     return RiskDecision(True, units, (), units * per_unit_risk,
-                        f"{units} units from 1% equity risk / {distance / intent.atr:.1f} ATR stop, capped by exposure and cash")
+                        f"{units} units at up to {config.risk_per_trade:.2%} equity risk and a "
+                        f"{distance / intent.atr:.1f} ATR stop, capped by exposure and cash")

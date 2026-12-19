@@ -57,6 +57,7 @@ class PaperPosition:
     stop_loss: float
     entry_date: str
     strategy: str
+    target_price: float | None = None
 
 
 @dataclass
@@ -97,7 +98,7 @@ class PaperAccount:
                 if fill.stop_loss is None:
                     raise ValueError("Every new position needs a stop")
                 self.positions[fill.symbol] = PaperPosition(units, total / units, fill.stop_loss,
-                                                            fill.fill_date, fill.strategy)
+                                                            fill.fill_date, fill.strategy, fill.target_price)
             self.cash -= total
         elif fill.side == "sell":
             existing = self.positions.get(fill.symbol)
@@ -129,12 +130,13 @@ class PaperExecutionModel:
         if not eligible:
             return None
         partial = self.random.random() < 0.10
-        proportion = self.random.uniform(0.2, 0.8) if partial else 1.0
-        filled = order.units * proportion
+        partial = partial and order.units >= 2
+        filled = max(1, int(order.units * self.random.uniform(0.2, 0.8))) if partial else order.units
         # Fill at the submitted limit. This grants no price improvement even if the bar
         # trades through it. Intraday queue position and latency are unavailable.
         price = order.limit_price
-        assumed_slippage = filled * max(0, (price - bar.close) if order.side == "buy" else (bar.close - price))
+        half_spread = price * order.spread_bps / 20_000
+        assumed_slippage = filled * (half_spread + 0.05 * order.atr)
         commission = 0.0  # US stock/ETF commission assumption for this model.
         regulatory_fee = filled * price * 0.00001 if order.side == "sell" else 0.0
         return PaperFill(order.order_id, order.strategy, order.signal, order.decision_date,
