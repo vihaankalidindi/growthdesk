@@ -34,16 +34,9 @@ private struct AdvisorWebView: NSViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
-        guard let cookie = HTTPCookie(properties: [
-            .name: "growthdesk_advisor", .value: token, .domain: "127.0.0.1", .path: "/",
-            HTTPCookiePropertyKey(rawValue: "HttpOnly"): "TRUE", .originURL: url
-        ]) else {
-            DispatchQueue.main.async { onError("Could not authorize the local Advisor view.") }
-            return view
-        }
-        configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak view] in
-            view?.load(URLRequest(url: url))
-        }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        view.load(request)
         return view
     }
 
@@ -90,6 +83,7 @@ private struct AdvisorWebView: NSViewRepresentable {
                 return false;
                 """, arguments: [:], in: nil, contentWorld: .page)
                 if checked as? Bool == true { onChecked() }
+                else { smokeLog("Portfolio Advisor did not report the refresh result") }
             }
         }
     }

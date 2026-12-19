@@ -74,7 +74,8 @@ class OrderFlowTests(TestCase):
             if "quotes/latest" in url:
                 return 200, {"quote": {"bp": 115.43, "ap": 115.47, "t": self.quote_stamp.isoformat()}}
             if "/calendar?" in url:
-                return 200, [{"date": "2026-12-11", "open": "09:30", "close": "16:00"}]
+                return 200, [{"date": day, "open": "09:30", "close": "16:00"}
+                             for day in ("2026-12-10", "2026-12-11")]
             if "status=open" in url:
                 return 200, [item for item in self.orders if item["status"] in {"new", "partially_filled"}]
             if "status=all" in url:
@@ -223,8 +224,10 @@ class OrderFlowTests(TestCase):
         self.alpaca()
         self.service.sync_paper()
         self.account_equity = 89_000
-        with patch.object(self.service, "_market_histories", side_effect=ValueError("Quotes down")):
-            self.service.sync_paper()
+        with patch.object(SessionTime, "shift", 360), patch.object(
+                self.service, "_market_histories", side_effect=ValueError("Quotes down")):
+            with self.assertRaisesRegex(ValueError, "Quotes down"):
+                self.service.sync_paper()
         self.assertTrue(self.store.halt_status()["halted"])
         with self.assertRaisesRegex(ValueError, "drawdown"):
             self.service.propose_order()

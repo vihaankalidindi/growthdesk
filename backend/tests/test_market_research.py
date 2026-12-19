@@ -125,7 +125,7 @@ class MarketResearchTests(unittest.TestCase):
                 service.settings.update("manual_cash", 1000.0)
                 service.stock_comparison = {"watchlist": ["SCHD"],
                                             "risk_first_ranking": ["SCHD"],
-                                            "options": {"SCHD": {"loss_frequency": 0.4}},
+                                            "options": {"SCHD": {"loss_frequency": 0.35, "positive_frequency": 0.6}},
                                             "paths": 500, "as_of": date.today().isoformat()}
                 quick = service.assess_quick_view(30, "SCHD")
                 self.assertEqual(quick["historical_evidence"]["positive_path_percent"], 60.0)

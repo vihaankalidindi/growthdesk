@@ -40,11 +40,13 @@ def _outcome(returns: list[float], weight: float, stop_distance: float) -> tuple
 
 def run_scenarios(histories: dict[str, list[Bar]], symbol: str, *,
                   paths: int = 500, horizon: int = 63, block: int = 5,
-                  seed: int = 7) -> dict:
+                  seed: int = 7, max_weight: float = 0.10, risk_per_trade: float = 0.01) -> dict:
     if symbol not in histories or not {"SPY", "QQQ"}.issubset(histories):
         raise ValueError("Scenario test needs the selected symbol, SPY, and QQQ")
     if not (100 <= paths <= 2000 and 21 <= horizon <= 126 and 1 <= block <= 21):
         raise ValueError("Scenario settings are out of range")
+    if not 0 < max_weight <= 1 or not 0 < risk_per_trade <= 0.01:
+        raise ValueError("Scenario risk limits are out of range")
     dates, bars = align(histories)
     if len(dates) < 400:
         raise ValueError("Scenario test needs at least 400 shared daily bars")
@@ -75,7 +77,7 @@ def run_scenarios(histories: dict[str, list[Bar]], symbol: str, *,
         current = bars[candidate][last].close
         volatility = atr(bars[candidate], last)
         stop_distance = 2 * volatility / current
-        sizing[candidate] = {"portfolio_weight": min(0.10, 0.01 / stop_distance),
+        sizing[candidate] = {"portfolio_weight": min(max_weight, risk_per_trade / stop_distance),
                              "stop_distance_percent": stop_distance,
                              "atr": volatility, "last_close": current}
 
@@ -111,6 +113,7 @@ def run_scenarios(histories: dict[str, list[Bar]], symbol: str, *,
                               "tenth_percentile": _percentile(outcomes, 0.10),
                               "ninetieth_percentile": _percentile(outcomes, 0.90),
                               "loss_frequency": sum(value < 0 for value in outcomes) / paths,
+                              "positive_frequency": sum(value > 0 for value in outcomes) / paths,
                               "median_drawdown": median(drawdowns[candidate]),
                               "stop_frequency": stops[candidate] / paths,
                               **sizing[candidate]}
@@ -126,7 +129,7 @@ def run_scenarios(histories: dict[str, list[Bar]], symbol: str, *,
             "paths": paths, "horizon_sessions": horizon, "block_sessions": block,
             "seed": seed, "options": options, "highest_median": leader,
             "note": ("Historical block resampling compares cash with ATR-sized, stop-protected long positions "
-                     "capped at 10% of a hypothetical portfolio. It includes 10 basis points of assumed cost "
+                     f"capped at {max_weight:.1%} of a hypothetical portfolio. It includes 10 basis points of assumed cost "
                      "on entry and exit. Stops use daily closing prices and may overshoot. It does not model "
                      "intraday fills, taxes, borrowing, or market impact. The selected stock and data history "
                      "can have survivorship bias. These paths are scenarios, not probabilities of future returns "

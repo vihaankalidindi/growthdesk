@@ -8,7 +8,7 @@ from statistics import mean, stdev
 from uuid import uuid4
 from .data import Bar, align
 from .paper import PaperAccount, PaperExecutionModel, PaperFill, PaperOrder
-from .risk import Portfolio, RiskConfig, RiskState, TradeIntent, assess
+from .risk import Portfolio, RiskConfig, RiskState, TradeIntent, assess_and_record
 from .strategies import DualMomentum, Strategy
 
 
@@ -24,6 +24,18 @@ def atr(bars: list[Bar], index: int, window: int = 14) -> float:
 def portfolio_snapshot(account: PaperAccount, prices: dict[str, float]) -> Portfolio:
     values = {symbol: position.units * prices[symbol] for symbol, position in account.positions.items()}
     return Portfolio(account.equity(prices), account.cash, sum(values.values()), values)
+
+
+def benchmark_curves(account: PaperAccount, histories: dict[str, list[Bar]]) -> dict:
+    dates = [day for day, _ in account.equity_curve]
+    curves = {}
+    for symbol in ("SPY", "QQQ"):
+        lookup = {bar.date: bar.close for bar in histories[symbol]}
+        if len(dates) > 1 and all(day in lookup for day in dates):
+            entry = lookup[dates[1]]
+            curves[symbol] = [[day, round(account.starting_cash / 1.001 * lookup[day] / entry, 4)
+                               if index else account.starting_cash] for index, day in enumerate(dates)]
+    return curves
 
 
 def paper_metrics(account: PaperAccount, bars: dict[str, list[Bar]], first_index: int,
@@ -141,10 +153,10 @@ def run_historical_paper(histories: dict[str, list[Bar]], *,
                                  limit, mid * 0.9997, mid * 1.0003,
                                  int(mean(bar.volume for bar in bars[symbol][i-19:i+1])),
                                  minutes_after_open=390)
-            decision = assess(intent, portfolio_snapshot(account, signal_prices), config, state, today)
-            events.append(("risk_decision", today, {"symbol": symbol, "allowed": decision.allowed,
-                                                    "units": decision.units, "reasons": decision.reasons,
-                                                    "sizing": decision.sizing_reason}))
+            def record_admission(kind, reason, details):
+                events.append((kind, today, {**details, "reason": reason}))
+            decision = assess_and_record(intent, portfolio_snapshot(account, signal_prices), config,
+                                         state, today, record_admission)
             if decision.allowed:
                 order = PaperOrder(str(uuid4()), strategy.name, "ETF rule entry", today, symbol,
                                    "buy", decision.units, limit, intent.stop, limit + 2 * (limit - intent.stop),
@@ -172,4 +184,5 @@ def run_historical_paper(histories: dict[str, list[Bar]], *,
         account.halted = state.halted
     metrics = paper_metrics(account, bars, first, last)
     metrics["strategy"] = strategy.name
+    account.comparison_curves = benchmark_curves(account, bars)
     return account, metrics, events

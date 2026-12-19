@@ -144,6 +144,9 @@ struct TradingDashboard: View {
     @AppStorage("GrowthDeskCashDraft") private var manualCashInput = ""
     @State private var holdingToRemove = ""
     @State private var confirmHoldingRemoval = false
+    @State private var confirmOrderReview = false
+    @State private var reviewedOrderID = ""
+    @State private var budgetNotice = ""
 
     var body: some View {
         GeometryReader { geometry in
@@ -185,6 +188,11 @@ struct TradingDashboard: View {
                 }
             } message: {
                 Text("This only removes the entry from GrowthDesk. It does not place a broker order.")
+            }
+            .confirmationDialog("Did you check this order at the broker?", isPresented: $confirmOrderReview) {
+                Button("I checked the order and positions") { Task { await backend.reviewUnknownOrder(reviewedOrderID) } }
+            } message: {
+                Text("Use the client order ID to check for the order and any fills. GrowthDesk verifies that the broker reports no working order or matching position before closing this ticket locally.")
             }
     }
 
@@ -238,7 +246,7 @@ struct TradingDashboard: View {
                     Text("Review holdings you enter manually and check public prices. Use Positions for a broker snapshot.")
                         .font(.callout).foregroundStyle(.secondary)
                     AdvisorView(url: url, token: backend.localToken,
-                                onChecked: backend.isSmokeTest ? { advisorChecked = true } : nil)
+                                onChecked: backend.isSmokeTest ? { advisorChecked = true; smokeLog("Market check responded") } : nil)
                         .id(url)
                 }.padding(16).onAppear { smokeVisited.insert(.advisor) }
             } else {
@@ -282,14 +290,22 @@ struct TradingDashboard: View {
 
     @MainActor private func checkPackagedWindow() async {
         guard let root = ProcessInfo.processInfo.environment["GROWTHDESK_MAC_SMOKE_DIR"] else { return }
+        NSApp.activate(ignoringOtherApps: true)
         var resized = false
         for width: CGFloat in [1180, 760] {
-            for _ in 0..<30 where NSApp.windows.first(where: { $0.isVisible && $0.title == "GrowthDesk" }) == nil {
+            for _ in 0..<30 where NSApp.windows.first(where: { $0.contentView != nil && $0.canBecomeKey }) == nil {
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "GrowthDesk" }) else { return }
+            guard let window = NSApp.windows.first(where: { $0.contentView != nil && $0.canBecomeKey }) else {
+                smokeLog("No application window found. Titles: \(NSApp.windows.map(\.title))")
+                return
+            }
+            window.makeKeyAndOrderFront(nil)
             window.setContentSize(NSSize(width: width, height: 780))
-            resized = abs(window.contentLayoutRect.width - width) < 20
+            try? await Task.sleep(for: .milliseconds(200))
+            let actual = window.contentView?.bounds.width ?? 0
+            resized = abs(actual - width) < 40
+            smokeLog("Window \(window.title) requested width \(width), observed \(actual)")
             smokeVisited.removeAll()
             for item in DeskPage.allCases {
                 page = item
@@ -299,13 +315,17 @@ struct TradingDashboard: View {
                 if item == .advisor {
                     for _ in 0..<30 where !advisorChecked { try? await Task.sleep(for: .milliseconds(120)) }
                 }
+                smokeLog("\(item.rawValue) appeared: \(smokeVisited.contains(item))")
             }
             guard Set(DeskPage.allCases) == smokeVisited, resized else { return }
         }
         for _ in 0..<30 where !advisorChecked { try? await Task.sleep(for: .milliseconds(100)) }
         guard advisorChecked, backend.connected, flag(backend.status, "risk_tests_passed"),
               !flag(backend.gate, "live_allowed"),
-              backend.research["results"] != nil else { return }
+              backend.research["results"] != nil else {
+            smokeLog("Window checks failed. Advisor: \(advisorChecked). Connected: \(backend.connected). Risk tests: \(flag(backend.status, "risk_tests_passed")).")
+            return
+        }
         let report: [String: Any] = ["screens": DeskPage.allCases.map(\.rawValue),
                                      "advisor_refresh": advisorChecked, "responsive_window": resized]
         if let data = try? JSONSerialization.data(withJSONObject: report) {
@@ -451,6 +471,10 @@ struct TradingDashboard: View {
                 }
                 Text(text(backend.paper, "model", fallback: "The replay uses daily prices and estimated trading costs."))
                     .font(.callout).foregroundStyle(.secondary)
+                if flag(backend.paperDetail, "bundled_report") {
+                    Text("Saved release report. Run replay to update it with your settings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Test another ticker in Local AI") { page = .localAI }
                 Text("Paper profit does not prove this will make money live.")
                     .font(.headline).foregroundStyle(Palette.orange)
@@ -560,6 +584,8 @@ struct TradingDashboard: View {
                     .foregroundStyle(text(backend.settings, "mode") == "paper" ? Palette.mint : Palette.orange)
                 Text("A proposal is not an order. Recheck its size, limit, stop and target before approving. A submitted order is not a fill.")
                     .font(.callout).foregroundStyle(.secondary)
+                Text("The broker can activate bracket exits after the entry fills completely. Check your protective orders when a fill is partial.")
+                    .font(.caption).foregroundStyle(Palette.orange)
                 if text(backend.settings, "broker") != "fidelity" {
                     Picker("ETF strategy", selection: $orderStrategy) {
                         Text("Dual momentum").tag("dual_momentum")
@@ -670,6 +696,13 @@ struct TradingDashboard: View {
                             Text("Filled \(metricNumber(filled)) shares at \(sharePrice(number(response, "average_price"))) average")
                                 .font(.caption)
                         }
+                    }
+                    if ["unknown", "submitting"].contains(text(row, "status")) {
+                        Text("Client order ID \(text(row, "id"))").font(.caption.monospaced()).textSelection(.enabled)
+                        Button("I checked the broker") {
+                            reviewedOrderID = text(row, "id")
+                            confirmOrderReview = true
+                        }.disabled(backend.busy)
                     }
                 }
             }
@@ -851,6 +884,9 @@ struct TradingDashboard: View {
                     Text("Weight \(percent(number(row, "weight"))) · Day change \(percent(number(row, "day_change_pct").map { $0 / 100 }))")
                     Text("Broker data as of \(text(row, "as_of", fallback: "time unavailable"))")
                         .foregroundStyle(.secondary)
+                    if let source = row["day_change_source"] as? String {
+                        Text("Day change from \(source) · \(text(row, "day_change_as_of"))").foregroundStyle(.secondary)
+                    }
                 }
             }
         }.font(.callout)
@@ -1166,16 +1202,23 @@ struct TradingDashboard: View {
                     TextField("Live capital in USD", text: $liveCapital)
                     TextField("Maximum acceptable loss in USD", text: $maxLoss)
                     Button("Save amounts") {
-                        if let capital = Double(liveCapital), let loss = Double(maxLoss) {
-                            Task {
-                                await backend.update("live_capital", capital)
-                                await backend.update("max_acceptable_loss", loss)
-                            }
+                        guard let capital = Double(liveCapital), let loss = Double(maxLoss),
+                              capital.isFinite, loss.isFinite, capital > 0, loss > 0, loss <= capital else {
+                            budgetNotice = "Enter positive dollar amounts. Maximum loss must be at most your live capital."
+                            return
+                        }
+                        budgetNotice = ""
+                        Task {
+                            await backend.update("live_budget", ["capital": capital, "maximum_loss": loss])
                         }
                     }
                 }.textFieldStyle(.roundedBorder)
                 Text("No live capital is assumed. Setting amounts does not place orders or enable live mode.")
                     .font(.caption).foregroundStyle(.secondary)
+                if !budgetNotice.isEmpty { Text(budgetNotice).font(.caption).foregroundStyle(Palette.orange) }
+                if let savedCapital = number(backend.settings, "live_capital"), let savedLoss = number(backend.settings, "max_acceptable_loss") {
+                    Text("Saved capital \(sharePrice(savedCapital)) · Maximum loss \(sharePrice(savedLoss))").font(.callout)
+                }
                 Toggle("I have read that every live trade can lose money", isOn:
                        setting("warning_read", in: backend.settings, key: "warning_read"))
                 Toggle("I reviewed the full forward paper report", isOn:

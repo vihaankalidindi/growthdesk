@@ -22,7 +22,7 @@ TICKER = re.compile(r"[A-Z]{1,6}(?:[.-][A-Z]{1,2})?")
 
 
 def _json(url: str, *, sec: bool = False) -> dict:
-    headers = {"User-Agent": SEC_AGENT if sec else "Mozilla/5.0 GrowthDesk/0.6"}
+    headers = {"User-Agent": SEC_AGENT if sec else "Mozilla/5.0 GrowthDesk/1.0"}
     request = Request(url, headers=headers)
     with open_https(request, timeout=12) as response:
         payload = json.load(response)
@@ -61,7 +61,7 @@ def _parse_chart(symbol: str, payload: dict, now: datetime) -> dict:
     if not isinstance(result, dict):
         raise ValueError(f"Yahoo chart has no result for {symbol}")
     meta = result.get("meta") or {}
-    if str(meta.get("symbol", "")).upper() != symbol:
+    if str(meta.get("symbol", "")).upper().replace("-", ".") != symbol.replace("-", "."):
         raise ValueError(f"Yahoo chart returned another symbol for {symbol}")
     if meta.get("currency") != "USD":
         raise ValueError(f"{symbol} did not return a USD quote")
@@ -94,10 +94,22 @@ def _parse_chart(symbol: str, payload: dict, now: datetime) -> dict:
     distributions.sort(key=lambda item: item["date"])
     total = round(sum(item["amount_per_share"] for item in distributions), 6)
     security_type = meta.get("instrumentType")
+    closes = ((result.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    eastern = ZoneInfo("America/New_York")
+    quote_day = as_of.astimezone(eastern).date()
+    previous_close = None
+    for timestamp, close in reversed(list(zip(result.get("timestamp") or [], closes))):
+        try:
+            if _positive(close) and datetime.fromtimestamp(timestamp, eastern).date() < quote_day:
+                previous_close = float(close)
+                break
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
     return {"symbol": symbol, "security_type": security_type,
             "price": round(price, 4), "price_kind": kind,
             "quote_as_of": as_of.isoformat(), "quote_provider": "Yahoo Finance chart",
             "quote_fresh": _fresh_quote(as_of, now),
+            "day_change_pct": (price / previous_close - 1) * 100 if previous_close else None,
             "distribution_12m_per_share": total if distributions else None,
             "distribution_yield_12m": round(total / price, 6) if distributions else None,
             "distribution_yield_percent_12m": round(100 * total / price, 2) if distributions else None,
@@ -142,7 +154,7 @@ class MarketResearch:
                           "ticker" in item and "cik_str" in item}
         return self._ciks.get(symbol)
 
-    def one(self, symbol: str, *, now: datetime | None = None) -> dict:
+    def quote(self, symbol: str, *, now: datetime | None = None) -> dict:
         if not isinstance(symbol, str) or not TICKER.fullmatch(symbol):
             raise ValueError("Enter a valid US ticker")
         now = now or datetime.now(timezone.utc)
@@ -151,19 +163,26 @@ class MarketResearch:
         for host in YAHOO_HOSTS:
             try:
                 payload = self.fetch_json(
-                    f"https://{host}/v8/finance/chart/{symbol}?range=1y&interval=1d&events=div%2Csplits")
+                    f"https://{host}/v8/finance/chart/{symbol.replace('.', '-')}?range=1y&interval=1d&events=div%2Csplits")
                 quote = _parse_chart(symbol, payload, now)
                 break
             except (HTTPError, URLError, OSError, TimeoutError, ValueError, TypeError) as error:
-                errors.append(connection_problem(error) if isinstance(error, (URLError, OSError)) else
-                              f"HTTP {error.code}" if isinstance(error, HTTPError) else str(error))
+                errors.append(f"HTTP {error.code}" if isinstance(error, HTTPError) else
+                              connection_problem(error) if isinstance(error, (URLError, OSError)) else str(error))
                 if isinstance(error, HTTPError):
                     error.close()
         if quote is None:
             return {"symbol": symbol, "price": None, "quote_fresh": False,
                     "quote_provider": None, "issue": "Quote refresh failed: " +
                     "; ".join(dict.fromkeys(errors))[:220]}
-        if quote["security_type"] == "EQUITY":
+        if not quote["quote_fresh"]:
+            quote["issue"] = "The latest available quote is stale for a current action"
+        return quote
+
+    def one(self, symbol: str, *, now: datetime | None = None) -> dict:
+        now = now or datetime.now(timezone.utc)
+        quote = self.quote(symbol, now=now)
+        if quote.get("security_type") == "EQUITY":
             try:
                 cik = self._cik_for(symbol)
                 if cik is not None:
@@ -181,6 +200,4 @@ class MarketResearch:
                     quote["fundamentals_issue"] = "No SEC company filing matched this ticker"
             except (HTTPError, URLError, OSError, TimeoutError, ValueError, TypeError):
                 quote["fundamentals_issue"] = "SEC company facts were unavailable on this refresh"
-        if not quote["quote_fresh"]:
-            quote["issue"] = "The latest available quote is stale for a current action"
         return quote

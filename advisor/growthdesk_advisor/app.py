@@ -226,9 +226,16 @@ def create_app(db_path: Path | None = None, *, allowed_hosts: set[str] | None = 
     async def local_host_only(request: Request, call_next):
         if request.url.hostname not in hosts:
             return JSONResponse({"detail": "GrowthDesk is available on localhost only"}, status_code=400)
-        if local_token is not None and not compare_digest(request.cookies.get("growthdesk_advisor", ""), local_token):
-            return JSONResponse({"detail": "Open Portfolio Advisor inside GrowthDesk"}, status_code=401)
+        first_load = False
+        if local_token is not None:
+            first_load = (request.method == "GET" and request.url.path == "/" and compare_digest(
+                request.headers.get("Authorization", "").encode(), ("Bearer " + local_token).encode()))
+            has_cookie = compare_digest(request.cookies.get("growthdesk_advisor", "").encode(), local_token.encode())
+            if not first_load and not has_cookie:
+                return JSONResponse({"detail": "Open Portfolio Advisor inside GrowthDesk"}, status_code=401)
         response = await call_next(request)
+        if first_load:
+            response.set_cookie("growthdesk_advisor", local_token, httponly=True, samesite="strict")
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"

@@ -130,6 +130,15 @@ class RiskDecision:
     sizing_reason: str = ""
 
 
+def assess_and_record(intent: TradeIntent, portfolio: Portfolio, config: RiskConfig,
+                      state: RiskState, today: str, record) -> RiskDecision:
+    decision = assess(intent, portfolio, config, state, today)
+    record("risk_decision", "Approved" if decision.allowed else "; ".join(decision.reasons),
+           {"symbol": intent.symbol, "allowed": decision.allowed, "units": decision.units,
+            "reasons": decision.reasons, "sizing": decision.sizing_reason})
+    return decision
+
+
 def assess(intent: TradeIntent, portfolio: Portfolio, config: RiskConfig,
            state: RiskState, today: str) -> RiskDecision:
     config.validate()

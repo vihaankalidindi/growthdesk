@@ -321,6 +321,17 @@ class SettingsStore:
     def update(self, path: str, value) -> tuple[bool, str, dict]:
         with self.lock:
             config = self.get()
+            if path == "live_budget":
+                capital = value.get("capital") if isinstance(value, dict) else None
+                loss = value.get("maximum_loss") if isinstance(value, dict) else None
+                if (any(isinstance(amount, bool) or not isinstance(amount, (int, float)) or
+                        not isfinite(amount) or amount <= 0 for amount in (capital, loss)) or loss > capital):
+                    return self._reject(path, "Enter positive dollar amounts with maximum loss at most the live capital", config)
+                config.update(live_capital=capital, max_acceptable_loss=loss)
+                with self.db:
+                    self.db.execute("UPDATE configuration SET value_json=? WHERE id=1", (json.dumps(config),))
+                    self.log("toggle_change", "Saved live budget", {"path": path, "value": value})
+                return True, "Saved live capital and maximum loss", config
             parts = path.split(".")
             direct = {"mode", "broker", "direction", "ibkr_paper_account_id", "monitor_enabled", "live_etfs_enabled",
                       "live_capital", "max_acceptable_loss",
@@ -615,6 +626,14 @@ class SettingsStore:
                 raise ValueError("Only unsent proposals can be discarded. Check any submitted order at your broker.")
             self.log("order_discarded", "User discarded an unsent proposal", {"id": proposal_id})
             return {"id": proposal_id, "status": "discarded"}
+
+    def finish_uncertain(self, proposal_id: str) -> None:
+        with self.lock, self.db:
+            updated = self.db.execute("UPDATE proposals SET status='reviewed' WHERE id=? AND status IN ('unknown','submitting')",
+                                      (proposal_id,)).rowcount
+            if not updated:
+                raise ValueError("Order status changed while reviewing it. Sync the broker again.")
+            self.log("order_reviewed", "User and broker check found no working order or matching holding", {"id": proposal_id})
 
     def has_unresolved_order(self, symbol: str | None, mode: str) -> bool:
         with self.lock, self.db:

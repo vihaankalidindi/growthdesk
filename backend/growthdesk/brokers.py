@@ -36,6 +36,10 @@ class OrderUncertain(BrokerError):
     """A submission may exist. Further submissions are blocked until reconciliation."""
 
 
+class OrderNotFound(BrokerError):
+    """The account's client-order-ID lookup explicitly returned no match."""
+
+
 class KeychainSecrets:
     """Read API keys from the macOS login Keychain. Passwords are never requested."""
     def get(self, service: str) -> str:
@@ -178,6 +182,8 @@ class AlpacaAdapter(BrokerAdapter):
                     return result
                 if status in (401, 403):
                     raise BrokerError(f"{self.name} keys were rejected by Alpaca (HTTP {status}); verify the paper/live key pair in Brokers")
+                if status == 404 and path.startswith("/v2/orders:by_client_order_id?"):
+                    raise OrderNotFound("Alpaca has no order for this client ID")
                 if method == "POST" and status in (400, 422):
                     # Duplicate client IDs can be returned as validation errors. Look up
                     # the ID before deciding whether a submission already exists.
@@ -211,6 +217,20 @@ class AlpacaAdapter(BrokerAdapter):
 
     def calendar(self, start: str, end: str) -> list[dict]:
         return self._request("GET", self.base, "/v2/calendar?" + urlencode({"start": start, "end": end}))
+
+    def daily_equity(self, day: str) -> float:
+        result = self._request("GET", self.base,
+                               "/v2/account/portfolio/history?period=1W&timeframe=1D&intraday_reporting=market_hours")
+        try:
+            eastern = ZoneInfo("America/New_York")
+            marks = {datetime.fromtimestamp(stamp, eastern).date().isoformat(): broker_number(value)
+                     for stamp, value in zip(result["timestamp"], result["equity"], strict=True)}
+            equity = marks.get(day)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            equity = None
+        if equity is None or equity <= 0:
+            raise BrokerError("Alpaca has not published completed-session paper equity for that date")
+        return equity
 
     def latest_iex_quote(self, symbol: str) -> dict:
         return self._request("GET", self.DATA_BASE,

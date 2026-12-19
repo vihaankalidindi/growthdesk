@@ -334,6 +334,11 @@ final class AppBackend: ObservableObject {
                                              body: ["path": path, "value": value])
             settings = object(response, "settings")
             gate = object(response, "gate")
+            if path == "broker" || path == "mode" {
+                brokerSnapshot = [:]
+                orderNotice = ""
+                orderCheck = [:]
+            }
             message = text(response, "reason")
         }
     }
@@ -461,6 +466,19 @@ final class AppBackend: ObservableObject {
             _ = try await request("/orders/discard", method: "POST", body: ["id": id])
             orders = try await orderList()
             message = "Unsent proposal discarded"
+        }
+    }
+
+    @MainActor
+    func reviewUnknownOrder(_ id: String) async {
+        await perform {
+            try await syncKeychainSecrets()
+            let result = try await request("/orders/review-unknown", method: "POST",
+                                           body: ["id": id, "reviewed": true])
+            orders = try await orderList()
+            orderNotice = text(result, "message")
+            orderNoticeIsError = false
+            message = orderNotice
         }
     }
 
@@ -952,4 +970,10 @@ func sharePrice(_ value: Double?, currency: String = "USD") -> String {
 func percent(_ value: Double?) -> String { value?.formatted(.percent.precision(.fractionLength(1))) ?? "—" }
 func metricNumber(_ value: Double?, digits: Int = 2) -> String {
     value?.formatted(.number.precision(.fractionLength(digits))) ?? "—"
+}
+
+func smokeLog(_ line: String) {
+    if ProcessInfo.processInfo.environment["GROWTHDESK_MAC_SMOKE_DIR"] != nil {
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+    }
 }

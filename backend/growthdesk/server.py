@@ -23,10 +23,10 @@ import os
 import signal
 import unittest
 from .brokers import (AlpacaAdapter, BrokerAudit, BrokerError, BrokerSecrets, FidelityReadOnlyAdapter,
-                      IBKRPaperAdapter, OrderRejected, OrderUncertain, broker_number)
+                      IBKRPaperAdapter, OrderNotFound, OrderRejected, OrderUncertain, broker_number)
 from .data import MarketStore, app_data_dir, fetch_yahoo, load_universe
 from .paper import PaperJournal
-from .paper_replay import run_historical_paper, atr
+from .paper_replay import run_historical_paper, atr, benchmark_curves
 from .ollama import OllamaLocal
 from .feeds import FeedCache
 from .research import generate
@@ -34,7 +34,7 @@ from .scenarios import run_scenarios
 from .decision_notes import historical_decision_notes
 from .settings import SettingsStore
 from .strategies import DualMomentum, ETFTrend
-from .risk import RiskConfig, TradeIntent, Portfolio, assess
+from .risk import RiskConfig, TradeIntent, Portfolio, assess_and_record
 from .market_research import MarketResearch, TICKER, _fresh_quote, _positive
 from .monitoring import Monitoring
 from .legacy import stop_legacy
@@ -235,7 +235,9 @@ class Service:
         symbol = symbol.upper()
         symbols = list(dict.fromkeys(("SPY", "QQQ", symbol)))
         histories = self._scenario_histories(symbols)
-        report = run_scenarios(histories, symbol)
+        config = self.settings.get()["risk"]
+        report = run_scenarios(histories, symbol, max_weight=config["max_position"],
+                               risk_per_trade=config["risk_per_trade"])
         report["data_provider"] = {name: self.market.source(name)[0] for name in symbols}
         report["data_age_days"] = (date.today() - date.fromisoformat(report["as_of"])).days
         self.scenario_report = report
@@ -395,7 +397,7 @@ class Service:
                 ticker = focus_symbol or ranked[0]
                 value = comparison["options"][ticker]
                 historical = {
-                    "symbol": ticker, "positive_path_percent": round(100 * (1 - value["loss_frequency"]), 1),
+                    "symbol": ticker, "positive_path_percent": round(100 * value["positive_frequency"], 1),
                     "paths": comparison["paths"], "as_of": comparison["as_of"],
                     "label": "Share of modeled historical paths that ended positive; not a probability of a future gain."}
         report = {"amount": float(dollars), "action": action, "headline": headline,
@@ -593,12 +595,14 @@ class Service:
                 "note": "Uses a dated public quote when research was refreshed; otherwise cached dividend-adjusted daily closes. Values are approximate and not executable prices. No stock strategy is admitted for broker or Fidelity entry sizing."}
 
     def compare_stock_watchlist(self):
-        watchlist = self.settings.get()["stock_watchlist"]
+        settings = self.settings.get()
+        watchlist = settings["stock_watchlist"]
         if not watchlist:
             raise ValueError("Add at least one ticker before comparing stocks")
         symbols = list(dict.fromkeys(("SPY", "QQQ", *watchlist)))
         histories = self._scenario_histories(symbols)
-        report = run_scenarios(histories, watchlist[0])
+        report = run_scenarios(histories, watchlist[0], max_weight=settings["risk"]["max_position"],
+                               risk_per_trade=settings["risk"]["risk_per_trade"])
         report["watchlist"] = watchlist
         report["data_provider"] = {name: self.market.source(name)[0] for name in symbols}
         report["data_age_days"] = (date.today() - date.fromisoformat(report["as_of"])).days
@@ -793,18 +797,13 @@ class Service:
     def paper_detail(self):
         saved = self.paper.load("historical-dual")
         if not saved:
+            published = self.reports / "paper_detail.json"
+            if published.is_file():
+                return {**json.loads(published.read_text()), "bundled_report": True}
             return {"fills": [], "equity_curve": [], "decision_notes": []}
         _, account = saved
-        first_date = account.equity_curve[0][0]
-        dates = [day for day, _ in account.equity_curve]
-        comparisons = {}
-        for symbol in ("SPY", "QQQ"):
-            lookup = {bar.date: bar.close for bar in self.market.get(symbol)}
-            if len(dates) > 1 and all(day in lookup for day in dates):
-                entry = lookup[dates[1]]
-                comparisons[symbol] = [[day, account.starting_cash if index == 0 else
-                                        account.starting_cash / 1.001 * lookup[day] / entry]
-                                       for index, day in enumerate(dates)]
+        comparisons = account.comparison_curves or benchmark_curves(
+            account, {symbol: self.market.get(symbol) for symbol in ("SPY", "QQQ")})
         return {"fills": [asdict(fill) for fill in account.fills],
                 "decision_notes": historical_decision_notes(account.fills),
                 "equity_curve": account.equity_curve,
@@ -938,7 +937,21 @@ class Service:
             adapter = self._ibkr(config)
             return {"broker": name, "mode": "paper", "account": adapter.account(),
                     "positions": adapter.positions(), "orders": adapter.orders()}
-        return FidelityReadOnlyAdapter(self.audit, secrets=self.broker_secrets).snapshot()
+        snapshot = FidelityReadOnlyAdapter(self.audit, secrets=self.broker_secrets).snapshot()
+        # A separate dated public day change avoids implying the cached Fidelity
+        # share price and account value were updated by the public data feed.
+        tickers = list(dict.fromkeys(row["symbol"] for row in snapshot["positions"]
+                                    if row["kind"] != "cash" and row.get("day_change_pct") is None
+                                    and row["currency"] == "USD" and TICKER.fullmatch(row["symbol"])))[:20]
+        if tickers:
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                facts = dict(zip(tickers, pool.map(self.market_research_provider.quote, tickers)))
+            for row in snapshot["positions"]:
+                fact = facts.get(row["symbol"], {})
+                if row["kind"] != "cash" and row.get("day_change_pct") is None and fact.get("day_change_pct") is not None:
+                    row.update(day_change_pct=fact["day_change_pct"], day_change_as_of=fact["quote_as_of"],
+                               day_change_source=fact["quote_provider"])
+        return snapshot
 
     def _ibkr(self, config: dict):
         if config["mode"] != "paper" or not config["ibkr_paper_account_id"]:
@@ -974,6 +987,7 @@ class Service:
         if now.weekday() > 4 or minute < 15 or minute >= 390:
             raise ValueError("New entries require an open US trading session after 9:45 a.m. Eastern")
         adapter = self._alpaca(mode) if broker == "alpaca" else self._ibkr(config)
+        previous_session = None
         if broker == "alpaca":
             try:
                 clock = adapter.clock()
@@ -983,6 +997,12 @@ class Service:
                 open_now = False
             if not open_now:
                 raise ValueError("Alpaca does not report an open US trading session with a current clock")
+            session_dates = [row["date"] for row in adapter.calendar((now.date() - timedelta(days=7)).isoformat(),
+                                                                     now.date().isoformat())
+                             if row.get("date") and row["date"] < now.date().isoformat()]
+            if not session_dates:
+                raise ValueError("Alpaca could not confirm the previous US session")
+            previous_session = max(session_dates)
         histories = self._market_histories(["SPY", "QQQ"], require_current=True)
         from .data import align
         dates, bars = align(histories)
@@ -990,6 +1010,8 @@ class Service:
         day = now.date().isoformat()
         if not 0 < (now.date() - date.fromisoformat(dates[-1])).days <= 4:
             raise ValueError("A recent completed daily history is required. Refresh research data.")
+        if previous_session and dates[-1] != previous_session:
+            raise ValueError(f"The daily history is stale. The most recent completed session was {previous_session}.")
         rule = strategies[strategy_name]()
         target = rule.target(bars, index, {}, {})
         if not target:
@@ -1014,6 +1036,8 @@ class Service:
         if bid is None or ask is None or not 0 < bid <= ask:
             raise ValueError("The broker did not provide an executable bid and ask")
         account = adapter.account()
+        if account.get("trading_blocked") or account.get("account_blocked"):
+            raise ValueError("The broker account currently blocks trading. Check its status in Brokers.")
         scope = "ibkr:paper" if broker == "ibkr" else f"alpaca:{mode}"
         equity, cash, risk_state = self._observe_broker_equity(mode, account, broker)
         if fixed_order and fixed_order.get("account_id") not in (None, account["id"]):
@@ -1047,11 +1071,12 @@ class Service:
         intent = TradeIntent(symbol, "etf", "long", limit, volatility, stop, limit, bid, ask,
                              int(mean(bar.volume for bar in bars[symbol][index-19:index+1])),
                              minutes_after_open=minute)
-        decision = assess(intent, portfolio, RiskConfig(**config["risk"]), risk_state, day)
+        def record_admission(kind, reason, details):
+            self.settings.log(kind, reason, {**details, "mode": mode, "broker": broker})
+
+        decision = assess_and_record(intent, portfolio, RiskConfig(**config["risk"]), risk_state, day, record_admission)
         self.settings.save_risk_state("paper" if scope == "alpaca:paper" else mode if broker == "alpaca" else scope,
                                       risk_state)
-        self.settings.log("risk_decision", "Approved" if decision.allowed else "; ".join(decision.reasons),
-                          {"symbol": symbol, "mode": mode, "broker": broker, "units": decision.units})
         if not decision.allowed:
             raise ValueError("Risk engine blocked entry. " + "; ".join(decision.reasons))
         if mode == "live":
@@ -1201,6 +1226,47 @@ class Service:
                     self.settings.record_live_manual_fill(client_id, day, "etfs")
             self.settings.resolve_broker_order(client_id, status, filled, price)
 
+    def review_unknown(self, proposal_id: str, reviewed: bool):
+        if not reviewed:
+            raise ValueError("Check the exact order at the broker before resolving it")
+        with self.lock:
+            row = next((row for row in self.settings.proposals() if row["id"] == proposal_id), None)
+            if not row or row["status"] not in ("unknown", "submitting"):
+                raise ValueError("This proposal no longer has an uncertain submission")
+            proposal, mode = row["proposal"], row["mode"]
+            config = self.settings.get()
+            broker = proposal.get("broker", "alpaca")
+            if config["mode"] != mode or config["broker"] != broker:
+                raise ValueError("Select the broker and mode shown on the proposal before resolving it")
+            if datetime.now(timezone.utc) - datetime.fromisoformat(row["expires_at"]) < timedelta(minutes=5):
+                raise ValueError("Wait at least five minutes after the proposal expired before recording that no order exists")
+            adapter = self._alpaca(mode) if broker == "alpaca" else self._ibkr(config)
+            account = adapter.account()
+            if proposal.get("account_id") not in (None, account.get("id")):
+                raise ValueError("Reconnect the account shown on this proposal")
+            if broker == "alpaca":
+                try:
+                    order = adapter.get_order_by_client_id(proposal_id)
+                except OrderNotFound:
+                    order = None
+                if order:
+                    self._reconcile_orders(adapter, mode, broker, [order])
+                    return {"message": "Found the order at Alpaca and updated its status"}
+                working = adapter.open_orders()
+            else:
+                orders = adapter.orders()
+                order = next((item for item in orders if item.get("order_ref") == proposal_id), None)
+                if order:
+                    self._reconcile_orders(adapter, mode, broker, [order])
+                    return {"message": "Found the order at IBKR and updated its status"}
+                working = [item for item in orders if normalized_ibkr_status(item) not in ("canceled", "filled", "rejected", "expired")]
+            positions = adapter.positions()
+            if working or any(item.get("symbol") in ("SPY", "QQQ") or
+                              proposal.get("conid") and item.get("conid") == proposal["conid"] for item in positions):
+                raise ValueError("The broker still reports a working order or matching position. Keep the entry blocked and review it at the broker.")
+            self.settings.finish_uncertain(proposal_id)
+            return {"message": "Recorded your review and the broker check. The uncertain ticket was closed locally."}
+
     def sync_ibkr_paper(self):
         with self.lock:
             adapter = self._ibkr(self.settings.get())
@@ -1227,7 +1293,8 @@ class Service:
                     if end + timedelta(minutes=15) <= now:
                         histories = self._market_histories(["SPY", "QQQ"], refresh=True)
                         if all(histories[symbol][-1].date == day for symbol in ("SPY", "QQQ")):
-                            self.settings.record_forward_mark(day, equity, histories["SPY"][-1].close,
+                            closing_equity = adapter.daily_equity(day)
+                            self.settings.record_forward_mark(day, closing_equity, histories["SPY"][-1].close,
                                                               histories["QQQ"][-1].close)
                             latest, message = day, "Recorded today's completed-session paper equity"
                         else:
@@ -1421,6 +1488,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.service.approve_order(body.get("id", "")))
             elif path == "/orders/discard":
                 self._send(200, self.service.settings.discard_proposal(body.get("id", "")))
+            elif path == "/orders/review-unknown":
+                self._send(200, self.service.review_unknown(body.get("id", ""), body.get("reviewed") is True))
             elif path == "/fidelity/connect":
                 self._send(200, {"url": FidelityReadOnlyAdapter(self.service.audit, secrets=self.service.broker_secrets).connection_url()})
             else:

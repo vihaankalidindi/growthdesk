@@ -1,6 +1,6 @@
 import unittest
 from dataclasses import replace
-from growthdesk.risk import Portfolio, RiskConfig, RiskState, TradeIntent, assess
+from growthdesk.risk import Portfolio, RiskConfig, RiskState, TradeIntent, assess, assess_and_record
 
 
 class RiskTests(unittest.TestCase):
@@ -12,10 +12,15 @@ class RiskTests(unittest.TestCase):
                                   99.99, 100.01, 2_000_000)
 
     def check_block(self, intent=None, portfolio=None, config=None, state=None, match=""):
-        decision = assess(intent or self.intent, portfolio or self.portfolio,
-                          config or self.config, state or self.state, "2026-11-27")
+        events = []
+        decision = assess_and_record(intent or self.intent, portfolio or self.portfolio,
+                                     config or self.config, state or self.state, "2026-11-27",
+                                     lambda *entry: events.append(entry))
         self.assertFalse(decision.allowed)
         self.assertTrue(any(match in reason for reason in decision.reasons), decision.reasons)
+        self.assertEqual(events[0][0], "risk_decision")
+        self.assertIn(match, events[0][1])
+        self.assertEqual(events[0][2]["units"], 0)
 
     def test_atr_sizing_and_hard_one_percent_cap(self):
         config = replace(self.config, max_position=0.5)
@@ -97,8 +102,25 @@ class RiskTests(unittest.TestCase):
                          config=options_on, match="Defined-risk")
         self.check_block(intent=replace(option, collateral_sufficient=False),
                          config=options_on, match="collateral")
+        self.check_block(intent=replace(option, direction="short", stop=104),
+                         config=replace(options_on, shorts_enabled=True), match="Naked short")
         self.check_block(intent=option, config=options_on,
                          portfolio=replace(self.portfolio, options_allocation=20_000), match="permits no whole unit")
+
+    def test_invalid_prices_toggles_and_live_loss_floor_fail_closed(self):
+        self.check_block(intent=replace(self.intent, stop=0), match="Invalid price")
+        self.check_block(intent=replace(self.intent, bid=float("nan")), match="Invalid price")
+        self.check_block(config=replace(self.config, etfs_enabled=False), match="ETFs disabled")
+        self.check_block(intent=replace(self.intent, asset_type="stock"),
+                         config=replace(self.config, stocks_enabled=False), match="Stocks disabled")
+        state = RiskState(100_000, "2026-11-27", 100_000, absolute_loss_floor=99_500)
+        self.check_block(state=state, portfolio=replace(self.portfolio, equity=99_000), match="Maximum acceptable")
+        self.assertRaises(ValueError, state.review_and_resume, 99_000, True)
+
+    def test_review_preserves_remaining_daily_lockout(self):
+        self.state.observe("2026-11-27", 89_000, self.config)
+        self.state.review_and_resume(89_000, True)
+        self.check_block(portfolio=replace(self.portfolio, equity=89_000), match="Daily loss cap")
 
 
 if __name__ == "__main__":

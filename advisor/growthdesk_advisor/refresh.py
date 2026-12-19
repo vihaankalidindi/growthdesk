@@ -19,6 +19,9 @@ async def refresh_due(db: PortfolioStore, provider: MarketProvider, *, limit: in
         fetched = cached.get("fetched_at")
         if force or not fetched or cached.get("last_error") or now - datetime.fromisoformat(fetched) > timedelta(minutes=15):
             due.append(row["ticker"])
+    if force:
+        due.sort(key=lambda ticker: max(cache.get(ticker, {}).get("fetched_at") or "",
+                                        cache.get(ticker, {}).get("error_at") or ""))
     batch = due[:limit]
     semaphore = asyncio.Semaphore(3)
 

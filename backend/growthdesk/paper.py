@@ -70,6 +70,7 @@ class PaperAccount:
     peak_equity: float = 100_000.0
     max_drawdown: float = 0.0
     halted: bool = False
+    comparison_curves: dict[str, list] = field(default_factory=dict)
 
     def equity(self, prices: dict[str, float]) -> float:
         return self.cash + sum(position.units * prices[symbol] for symbol, position in self.positions.items())

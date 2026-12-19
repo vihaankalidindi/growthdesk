@@ -205,6 +205,34 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(state["last_attempt"])
         self.assertIsNone(state["last_refresh"])
 
+    async def test_stale_nasdaq_quote_uses_yahoo_and_valid_primary_survives_yahoo_outage(self):
+        class Primary:
+            name = "nasdaq"
+            timestamp = datetime.now(timezone.utc) - timedelta(days=8)
+
+            async def fetch(self, ticker):
+                return {**quote(ticker, "125", as_of=self.timestamp), "provider": self.name}
+
+        class Fallback:
+            name = "yahoo"
+            calls = 0
+
+            async def fetch(self, ticker):
+                self.calls += 1
+                if self.calls > 1:
+                    raise MarketDataError("Yahoo is down")
+                return {**quote(ticker, "120", as_of=datetime.now(timezone.utc)),
+                        "provider": self.name, "is_real_time": False}
+
+        primary, fallback = Primary(), Fallback()
+        provider = NasdaqWithYahooFallback(primary, fallback)
+        result = await provider.fetch("AAPL")
+        self.assertEqual(result["provider"], "yahoo")
+        self.assertFalse(result["is_real_time"])
+        primary.timestamp = datetime.now(timezone.utc)
+        self.assertEqual((await provider.fetch("AAPL"))["provider"], "nasdaq")
+        self.assertEqual(fallback.calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

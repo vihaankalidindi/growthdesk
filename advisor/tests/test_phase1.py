@@ -104,5 +104,25 @@ class LauncherTests(unittest.TestCase):
         create.assert_not_called()
 
 
+class EmbeddedAdvisorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cookie_is_issued_only_to_authorized_native_window_and_mutations_need_csrf(self):
+        with TemporaryDirectory() as directory:
+            token = "test-" + "a" * 40
+            app = create_app(Path(directory) / "data.sqlite", local_token=token, allowed_hosts={"testserver"})
+            try:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+                    self.assertEqual((await client.get("/")).status_code, 401)
+                    page = await client.get("/", headers={"Authorization": "Bearer " + token})
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn("HttpOnly", page.headers["set-cookie"])
+                    self.assertEqual((await client.get("/api/state")).status_code, 200)
+                    self.assertEqual((await client.post("/api/market/refresh")).status_code, 403)
+                    response = await client.post("/api/market/refresh", headers={"X-CSRF-Token": app.state.csrf})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json()["refreshed"], 0)
+            finally:
+                app.state.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
