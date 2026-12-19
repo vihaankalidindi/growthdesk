@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from math import isfinite
+from threading import RLock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 from zoneinfo import ZoneInfo
@@ -34,6 +36,7 @@ class MarketStore:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = RLock()
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -50,14 +53,16 @@ class MarketStore:
         """)
 
     def close(self) -> None:
-        self.db.close()
+        with self.lock:
+            self.db.close()
 
     def put(self, symbol: str, bars: list[Bar], provider: str) -> None:
-        if not bars or any(bar.close <= 0 or bar.high <= 0 or bar.low <= 0 for bar in bars):
+        if not bars or any(not all(isfinite(value) and value > 0 for value in (bar.open, bar.high, bar.low, bar.close))
+                           or bar.volume < 0 or not isfinite(bar.dividend) for bar in bars):
             raise ValueError("History needs finite positive daily prices")
         if any(left.date >= right.date for left, right in zip(bars, bars[1:])):
             raise ValueError("History dates must increase without duplicates")
-        with self.db:
+        with self.lock, self.db:
             self.db.execute("DELETE FROM bars WHERE symbol=?", (symbol,))
             self.db.executemany(
                 "INSERT INTO bars VALUES (?,?,?,?,?,?,?,?)",
@@ -67,14 +72,16 @@ class MarketStore:
                 symbol, provider, datetime.now(timezone.utc).isoformat()))
 
     def get(self, symbol: str) -> list[Bar]:
-        rows = self.db.execute(
-            "SELECT date,open,high,low,close,volume,dividend FROM bars WHERE symbol=? ORDER BY date",
-            (symbol,),
-        ).fetchall()
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT date,open,high,low,close,volume,dividend FROM bars WHERE symbol=? ORDER BY date",
+                (symbol,),
+            ).fetchall()
         return [Bar(*row) for row in rows]
 
     def source(self, symbol: str) -> tuple[str, str] | None:
-        return self.db.execute("SELECT provider,fetched_at FROM sources WHERE symbol=?", (symbol,)).fetchone()
+        with self.lock:
+            return self.db.execute("SELECT provider,fetched_at FROM sources WHERE symbol=?", (symbol,)).fetchone()
 
 
 def fetch_yahoo(symbol: str, start: int = 946684800) -> list[Bar]:

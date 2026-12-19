@@ -1,0 +1,24 @@
+#!/bin/bash
+# If the user installs over a running app, stop that app before replacing files.
+# The new launcher handles recognized orphan services on its own startup.
+set -euo pipefail
+
+console_uid="$(/usr/bin/stat -f '%u' /dev/console)"
+if [[ ! "$console_uid" =~ ^[0-9]+$ ]] || [[ "$console_uid" -lt 501 ]]; then
+    exit 0
+fi
+
+while read -r pid owner command; do
+    if [[ "$owner" != "$console_uid" ]] || [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+        continue
+    fi
+    case "$command" in
+        '/Applications/GrowthDesk.app/Contents/MacOS/GrowthDesk'|\
+        '/Applications/GrowthDesk.app/Contents/MacOS/GrowthDesk '*|\
+        '/Applications/GrowthDesk Advisor.app/Contents/MacOS/GrowthDesk Advisor'|\
+        '/Applications/GrowthDesk Advisor.app/Contents/MacOS/GrowthDesk Advisor -psn_'*)
+            echo "Closing the running GrowthDesk window for this upgrade."
+            /bin/kill -TERM "$pid" 2>/dev/null || true
+            ;;
+    esac
+done < <(/bin/ps -axww -o pid= -o uid= -o command=)

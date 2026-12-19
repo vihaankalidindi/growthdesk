@@ -915,7 +915,7 @@ final class AppBackend: ObservableObject {
             throw BackendProblem("Local service sent an unreadable response")
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw BackendProblem(text(payload, "error", fallback: "Local service rejected the request"))
+            throw BackendProblem(text(payload, "error", fallback: text(payload, "reason", fallback: "Local service rejected the request")))
         }
         return payload
     }

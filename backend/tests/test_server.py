@@ -238,6 +238,18 @@ class ServerTests(unittest.TestCase):
                 request = Request(base + "/settings", headers={"Authorization": "Bearer " + "x" * 40})
                 settings = json.load(urlopen(request))
                 self.assertEqual(settings["mode"], "paper")
+                request = Request(base + "/settings", method="POST",
+                                  headers={"Authorization": "Bearer " + "x" * 40,
+                                           "Content-Type": "application/json"},
+                                  data=json.dumps({"path": "mode", "value": "live"}).encode())
+                with self.assertRaises(HTTPError) as denied:
+                    urlopen(request)
+                with denied.exception as response:
+                    self.assertEqual(response.code, 409)
+                    blocked = json.load(response)
+                    self.assertIn("60 distinct forward paper days", blocked["error"])
+                    self.assertIn("Set live capital", blocked["error"])
+                    self.assertEqual(blocked["settings"]["mode"], "paper")
                 feed_request = Request(base + "/feeds", headers={"Authorization": "Bearer " + "x" * 40})
                 self.assertEqual(len(json.load(urlopen(feed_request))["sources"]), 10)
                 holding_request = Request(base + "/holdings/manual/add", method="POST",

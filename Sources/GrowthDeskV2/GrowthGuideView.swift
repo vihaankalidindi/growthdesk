@@ -124,7 +124,7 @@ struct GrowthGuideView: View {
                  actions: [("Open Local AI", .localAI)])
             GuideCard {
                 Text("Stock trading status").font(.headline)
-                Text("The stock-selection strategy has not passed an unbiased historical review, so GrowthDesk does not yet submit stock paper orders or issue stock trade tickets for Fidelity. The current executable paper rule remains long SPY/QQQ ETFs. A Fidelity signal is manual and GrowthDesk never places it for you.")
+                Text("Stock order entry is locked pending a test with an unbiased historical stock list. Paper Orders supports long SPY and QQQ ETF proposals. Fidelity signals are manual.")
                     .font(.callout).foregroundStyle(GuideColors.orange)
             }
         }

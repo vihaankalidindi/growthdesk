@@ -410,12 +410,12 @@ class SettingsStore:
                 if reasons or config["broker"] != "alpaca":
                     broker_reason = "Live execution currently requires Alpaca; Fidelity is manual only and IBKR is paper only."
                     return self._reject(path, broker_reason if config["broker"] != "alpaca" else " ".join(reasons), self.get())
-            if path == "live_approval.etfs" and value == "auto" and not config["live_etfs_enabled"]:
-                return self._reject(path, "Enable live ETFs manually before enabling ETF auto-execution", self.get())
             if path == "broker" and value != "alpaca" and config["mode"] == "live":
                 return self._reject(path, "Switch to paper mode before changing the live broker", self.get())
             if parts[0] == "live_approval" and value == "auto":
                 reasons = auto_gate(self.evidence(config), parts[1])
+                if parts[1] == "etfs" and not config["live_etfs_enabled"]:
+                    reasons.append("Enable live ETFs manually before enabling ETF auto-execution")
                 if reasons:
                     return self._reject(path, " ".join(reasons), self.get())
             if path in ("warning_read", "live_enabled_by_user", "live_etfs_enabled") and not value:

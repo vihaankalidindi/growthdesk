@@ -1432,7 +1432,7 @@ class Handler(BaseHTTPRequestHandler):
                 if applied and key == "monitor_enabled" and config["monitor_enabled"]:
                     self.service.monitor.wake.set()
                 self._send(200 if applied else 409,
-                           {"applied": applied, "reason": reason, "settings": config,
+                           {"applied": applied, "reason": reason, "error": None if applied else reason, "settings": config,
                             "gate": self.service.settings.gate_status()})
             elif path == "/research/refresh":
                 self._send(200, self.service.refresh_research())

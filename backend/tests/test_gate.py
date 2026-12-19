@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from growthdesk.gate import GateEvidence, auto_gate, live_gate
 from growthdesk.risk import RiskConfig, RiskState
 
@@ -44,6 +45,22 @@ class GateTests(unittest.TestCase):
         state = RiskState(5000, "2026-11-27", 5000, absolute_loss_floor=4500)
         state.observe("2026-11-27", 4499, RiskConfig())
         self.assertTrue(state.halted)
+
+    def test_each_missing_live_prerequisite_explains_its_own_failure(self):
+        for change, explanation in [
+            ({"forward_paper_days": 59}, "60 distinct"),
+            ({"forward_paper_trades": 49}, "50 forward"),
+            ({"live_capital": None}, "Set live capital"),
+            ({"max_acceptable_loss": None}, "maximum acceptable live loss"),
+            ({"warning_read": False}, "acknowledge"),
+            ({"live_enabled_by_user": False}, "manually"),
+            ({"risk_tests_passed": False}, "Risk engine tests"),
+            ({"paper_sharpe": 0.5}, "performance"),
+            ({"paper_max_drawdown": 0.10}, "performance"),
+            ({"paper_return": 0.10}, "performance"),
+        ]:
+            with self.subTest(change=change):
+                self.assertIn(explanation, " ".join(live_gate(replace(self.ready(), **change))))
 
 
 if __name__ == "__main__":

@@ -245,6 +245,21 @@ class OrderFlowTests(TestCase):
         self.assertIn("place this yourself in Fidelity, the agent did not place it", self.service.manual_fidelity_signal()["status"])
         self.assertFalse(self.sent)
 
+    def test_uncertain_ticket_requires_verified_absence_and_explicit_review(self):
+        self.alpaca()
+        pending = self.service.propose_order()
+        self.store.claim_proposal(pending["id"])
+        self.store.finish_proposal(pending["id"], "unknown", {"message": "No response"})
+        with self.assertRaisesRegex(ValueError, "Check the exact order"):
+            self.service.review_unknown(pending["id"], False)
+        with self.assertRaisesRegex(ValueError, "five minutes"):
+            self.service.review_unknown(pending["id"], True)
+        with patch.object(SessionTime, "shift", 20):
+            result = self.service.review_unknown(pending["id"], True)
+        self.assertIn("closed locally", result["message"])
+        self.assertEqual(self.store.proposals()[0]["status"], "reviewed")
+        self.assertFalse(self.sent)
+
     def test_daily_weekly_report_and_outage_are_visible_and_deduplicated(self):
         self.store.record_forward_mark("2026-12-10", 100, 100, 100)
         self.store.record_forward_mark("2026-12-11", 99, 105, 110)

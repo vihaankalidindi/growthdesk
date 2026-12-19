@@ -260,7 +260,10 @@ struct TradingDashboard: View {
                                 if backend.startupFailed { Button("Retry") { backend.start() } }
                             }
                         } else {
-                            pageContent.id(page).onAppear { smokeVisited.insert(page) }
+                            let mountedPage = page
+                            VStack(alignment: .leading, spacing: 0) { pageContent }
+                                .onAppear { smokeVisited.insert(mountedPage) }
+                                .id(mountedPage)
                         }
                     }
                     .padding(20)

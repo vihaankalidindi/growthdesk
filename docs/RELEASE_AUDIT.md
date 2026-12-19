@@ -1,0 +1,16 @@
+# GrowthDesk 1.0.0 release audit
+
+The audit started from `b9a9da7`. Its backend suite had a failure caused by a hard-coded fresh quote date. The initial Mac workflow stopped at that test. The Advisor suite passed, but it did not exercise the mixed response shape that caused the installed app to fail.
+
+| Finding | Correction and verification |
+| --- | --- |
+| A dashboard could talk to an old process on a fixed port after an upgrade. | The native launcher starts a version-checked child on private loopback ports and handles recognized legacy listeners. The package closes older installed windows. The packaged launch drill occupies the former port and tests that both current listeners shut down with the app. |
+| Market check could fail while reading missing response fields, hide the result, or treat stale prices as current. | Refresh tolerates older response fields, checks and labels timestamps, retries a stale page token once, and shows the result beside the button. Tests cover either source going down, both sources failing, and stale data with a working alternate source. |
+| IBKR Orders had no route, and Fidelity positions lost the ticker in the SDK response. | IBKR paper proposals use account, contract, schedule, quote and risk checks before sending a manually approved bracket. SnapTrade positions use the documented instrument shape and preserve currency, cost and cash equivalents. The adapters are tested with fixtures. |
+| Working orders could disappear into an ambiguous state, and expired drafts could block subsequent tickets. | The journal distinguishes pending, submitted, partially filled, filled and uncertain orders. Unsent drafts can be discarded and expire. Uncertain orders require checking the broker and can be reconciled without blindly resending. |
+| The historical simulator recorded targets without filling them and used a later daily price in a fill-time sizing check. | The simulator uses the pre-trade limit for sizing, models the exit legs conservatively and keeps simulated fills separate from broker evidence. The saved report includes the curves and journal. Both the original and corrected runs underperformed SPY. |
+| A risk review could clear a same-session daily loss lockout, and order size could use a more favorable price than the limit. | The independent risk module keeps the daily lockout, sizes against the worse entry and records its decisions. Regression tests cover caps, stale inputs, loss floors, and unsupported order structures. |
+| Daily marks, drawdown alerts and weekly summaries depended on manual refresh. | Monitoring now runs while the app is open, records broker outages, reconciles orders, and surfaces local alerts and summary history. |
+| The project shipped two entry points and full installer testing stopped at the service process. | One installer opens GrowthDesk. Portfolio Advisor uses an authenticated in-app view. Release jobs require both suites, packaging and a native window launch check. |
+
+Authenticated broker accounts, account-specific permissions, and forward live evidence are outside fixture verification. Stock, options and short order entry stay locked. Risk and research guides describe the data and modeling limits.

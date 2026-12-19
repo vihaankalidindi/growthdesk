@@ -49,6 +49,7 @@ pkgbuild --analyze --root "$package_root" "$components"
 /usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$components"
 /usr/libexec/PlistBuddy -c 'Set :0:BundleOverwriteAction upgrade' "$components"
 pkgbuild --root "$package_root" --component-plist "$components" --install-location /Applications \
+    --scripts "$project_dir/Scripts/installer" \
     --identifier com.growthdesk.local --version "$version" "$pkg_dir"
 rm -rf "$project_dir/.release-build/package-check"
 pkgutil --expand-full "$pkg_dir" "$project_dir/.release-build/package-check"

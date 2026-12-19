@@ -41,6 +41,16 @@ class PaperReplayTests(unittest.TestCase):
         account_b, _, _ = run_historical_paper({"SPY": spy, "QQQ": changed}, start=spy[253].date)
         self.assertEqual(account_a.equity_curve[:390 - 253], account_b.equity_curve[:390 - 253])
 
+    def test_profit_targets_fill_and_benchmark_curves_are_saved(self):
+        spy = series(100, 410, 0.1)
+        qqq = series(100, 410, 0.15)
+        account, summary, _ = run_historical_paper({"SPY": spy, "QQQ": qqq}, start=spy[253].date)
+        profits = [fill for fill in account.fills if fill.signal == "profit target"]
+        self.assertTrue(profits)
+        self.assertTrue(all(fill.price == fill.target_price and fill.realized_pnl > 0 for fill in profits))
+        self.assertEqual(len(account.comparison_curves["SPY"]), len(account.equity_curve))
+        self.assertAlmostEqual(account.comparison_curves["QQQ"][-1][1], summary["benchmark"]["QQQ"]["ending_equity"], places=3)
+
 
 if __name__ == "__main__":
     unittest.main()
